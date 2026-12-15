@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.2 - OFFLINE / AUTO-START WATCHDOG + POST-MATCH AUDIT)
+ FF-AntiCheat.ps1  (v3.3 - OFFLINE / AUTO-START WATCHDOG + COMPACT AUDIT)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -15,8 +15,18 @@
    3. Minimize this window and play. The watchdog keeps scanning and
       records everything in an in-memory timeline.
    4. After the match: restore this window, press 'Q'.
-      -> POST-MATCH AUDIT REPORT is displayed for moderators
-         (pre-match score + findings, mid-match timeline, same SESSION code).
+      -> COMPACT POST-MATCH REPORT is displayed for moderators:
+         session verification, scan continuity, chronological alerts
+         and the final OVERALL verdict (same SESSION code as pre-match).
+
+ v3.3 CHANGES (minimalist moderator console)
+   - Header no longer shows the HWID line (and the HWID is no longer computed).
+   - Clean checks are NOT listed one by one. If everything is clean, a single
+     "[CLEAN - GREEN] All 9 system & emulator checks passed." line is shown.
+     Only WARNING / CRITICAL items are expanded with paths / timestamps.
+   - Post-match report reduced to: Session Verification, Scan Continuity
+     (PASS / TAMPERED), Chronological Alerts (only suspicious events) and
+     the OVERALL banner.
 
  v3.2 CHANGES (false-positive fixes from clean Windows 11 testing)
    - $BamIgnoreRegex now ignores VC_redist, WiX/Burn extractors, Python
@@ -429,7 +439,7 @@ function Write-TimelineLine($e) {
 
 function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WARNING' } }
 
-# Anti-spoof live header: exact local time (with seconds), IGN, team, HWID, session code.
+# Anti-spoof live header: exact local time (with seconds), IGN, team, session code.
 function Show-Header([string]$Title) {
     $bar = '=' * 80
     Write-Host ''
@@ -439,7 +449,6 @@ function Show-Header([string]$Title) {
     Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor Yellow
     Write-Host "  PLAYER IGN : $ign" -ForegroundColor White
     Write-Host "  TEAM       : $team" -ForegroundColor White
-    Write-Host "  HWID (SHA) : $hwid" -ForegroundColor White
     Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor Yellow
     Write-Host $bar -ForegroundColor Cyan
     Write-Host ''
@@ -599,17 +608,10 @@ function Get-DeletedExes {
 }
 
 # ---------------------------------------------------------------
-# 4. PLAYER IDENTIFICATION + HWID + SESSION CODE
+# 4. PLAYER IDENTIFICATION + SESSION CODE
 # ---------------------------------------------------------------
 do { $ign  = (Read-Host "Enter your In-Game Name (IGN)").Trim() } while (-not $ign)
 do { $team = (Read-Host "Enter your Team Name").Trim() }        while (-not $team)
-
-try {
-    $uuid = (Get-CimInstance Win32_ComputerSystemProduct).UUID
-    $cpu  = (Get-CimInstance Win32_Processor | Select-Object -First 1).ProcessorId
-    $sha  = [Security.Cryptography.SHA256]::Create()
-    $hwid = ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$uuid|$cpu")) | ForEach-Object { $_.ToString('x2') }) -join ''
-} catch { $hwid = 'HWID_UNAVAILABLE' }
 
 $sessionCode = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 10000)
 
@@ -739,23 +741,37 @@ $checks = [ordered]@{
     Overlay         = 'Click-through overlay windows'
 }
 
-# Prints every check as a CLEAN / INFO / WARNING / CRITICAL badge (used pre-match AND in the final report).
+# Minimalist findings list (pre-match only):
+#   - Only checks with a WARNING / CRITICAL result are expanded (details, paths, timestamps).
+#   - Clean checks are collapsed into ONE summary line.
+#   - Purely informational notes are shown as a short [INFO - CYAN] line.
 function Write-FindingsList {
+    $total   = $checks.Count
+    $flagged = 0
+    $notes   = @()
+
     foreach ($key in $checks.Keys) {
         $hits = @($script:Findings | Where-Object { $_.Category -eq $key })
-        if ($hits.Count -eq 0) {
-            Write-Badge 'CLEAN' $checks[$key]
-        } else {
-            foreach ($f in $hits) {
+        $real = @($hits | Where-Object { $_.Level -ne 'INFO' })
+        $info = @($hits | Where-Object { $_.Level -eq 'INFO' })
+
+        if ($real.Count -gt 0) {
+            $flagged++
+            foreach ($f in $real) {
                 $lvl = if ($f.Level) { $f.Level } else { Get-Level $f.Points }
-                if ($lvl -eq 'INFO') {
-                    Write-Badge 'INFO' ("{0}: {1}" -f $checks[$key], $f.Detail) $f.Items
-                } else {
-                    Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
-                }
+                Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
             }
         }
+        foreach ($f in $info) { $notes += ("{0}: {1}" -f $checks[$key], $f.Detail) }
     }
+
+    $passed = $total - $flagged
+    if ($flagged -eq 0) {
+        Write-Badge 'CLEAN' "All $total system & emulator checks passed."
+    } elseif ($passed -gt 0) {
+        Write-Badge 'CLEAN' "$passed other check(s) passed."
+    }
+    foreach ($n in $notes) { Write-Badge 'INFO' $n }
 }
 
 Show-Header 'PRE-MATCH SCAN RESULT'
@@ -893,60 +909,43 @@ function Invoke-PostMatchRecheck {
     } catch { }
 }
 
-# --- POST-MATCH AUDIT REPORT ---------------------------------------------
-function Show-PostMatchReport([string]$EndedBy, $Integrity) {
+# --- COMPACT POST-MATCH REPORT --------------------------------------------
+#   1. Session Verification  2. Scan Continuity  3. Chronological Alerts  + OVERALL verdict
+function Show-PostMatchReport($Integrity) {
     Clear-Host
     Show-Header 'POST-MATCH AUDIT REPORT'
 
     # 1. Session verification
     Write-Section '1. SESSION VERIFICATION'
-    Write-Host ("  Session code          : #$sessionCode   (must match the code shown at the pre-match scan)") -ForegroundColor White
-    Write-Host ("  Script started        : " + $script:ScriptStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
-    Write-Host ("  Match start time      : " + $script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
-    Write-Host ("  Match end time        : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
-    Write-Host ("  Total active duration : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
-    Write-Host ("  Ended by              : $EndedBy") -ForegroundColor White
+    Write-Host ("  Session code : #$sessionCode   (must match the pre-match scan)") -ForegroundColor White
+    Write-Host ("  Match start  : " + $script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
+    Write-Host ("  Match end    : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
+    Write-Host ("  Duration     : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
 
-    # 2. Pre-match score + findings
-    Write-Section '2. PRE-MATCH SCAN (score + findings)'
-    Write-Host ("  RISK SCORE : {0} / 100   " -f $score) -NoNewline -ForegroundColor White
-    Write-Host "  $status  " -ForegroundColor $fg -BackgroundColor $bg
-    Write-Host ''
-    Write-FindingsList
-
-    # 3. Scan continuity
-    Write-Section '3. SCAN CONTINUITY'
-    Write-Host ("  Scan interval         : every $WatchdogSeconds seconds") -ForegroundColor White
-    Write-Host ("  Expected scans        : $($Integrity.Expected)") -ForegroundColor White
-    Write-Host ("  Completed scans       : $($Integrity.Completed)") -ForegroundColor White
-    Write-Host ("  Frozen-loop events    : $($script:StallEvents)") -ForegroundColor White
-    Write-Host ''
+    # 2. Scan continuity (PASS / TAMPERED)
+    Write-Section '2. SCAN CONTINUITY'
     if ($Integrity.Suspicious) {
-        Write-Badge 'CRITICAL' 'Process Suspension / Tampering Detected' $Integrity.Reasons
+        Write-Badge 'CRITICAL' 'TAMPERED - Process Suspension / Tampering Detected' $Integrity.Reasons
     } elseif ($Integrity.Expected -lt 3) {
-        Write-Badge 'WARNING' 'Match was too short to judge scan continuity.'
+        Write-Badge 'CLEAN' 'PASS - no gaps detected (match too short for a full continuity check).'
     } else {
-        Write-Badge 'CLEAN' 'Scan continuity OK - watchdog ran for the whole match.'
+        Write-Badge 'CLEAN' "PASS - watchdog ran for the whole match ($($Integrity.Completed) of $($Integrity.Expected) scans)."
     }
 
-    # 4. Emulator
-    Write-Section '4. EMULATOR (HD-Player.exe)'
-    Write-Host ("  Interruptions         : $($script:HdPlayerInterruptions)") -ForegroundColor White
-    if ($script:HdPlayerInterruptions -gt 0) { Write-Badge 'WARNING' "BlueStacks closed or restarted $($script:HdPlayerInterruptions) time(s) during the match." }
-    elseif (-not $script:HdEverSeen)         { Write-Badge 'WARNING' 'HD-Player.exe was never seen running during the match.' }
-    else                                     { Write-Badge 'CLEAN' 'BlueStacks ran without interruption.' }
+    # 3. Chronological alerts (WARNING / CRITICAL only; integrity events are covered by section 2)
+    Write-Section '3. CHRONOLOGICAL ALERTS'
+    $alerts = @($script:TimelineLog |
+                Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' } |
+                Sort-Object Time)
+    if ($alerts.Count -eq 0) {
+        Write-Badge 'CLEAN' 'No suspicious files, processes or handles were recorded.'
+    } else {
+        foreach ($e in $alerts) { Write-TimelineLine $e }
+    }
+    $nCrit = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+    $nWarn = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
 
-    # 5. Timeline
-    Write-Section '5. FULL CHRONOLOGICAL TIMELINE (mid-match)'
-    $ordered = @($script:TimelineLog | Sort-Object Time)
-    foreach ($e in $ordered) { Write-TimelineLine $e }
-
-    $nCrit = @($ordered | Where-Object { $_.Level -eq 'CRITICAL' }).Count
-    $nWarn = @($ordered | Where-Object { $_.Level -eq 'WARNING'  }).Count
-    Write-Host ''
-    Write-Host (" Events: {0} total | {1} critical | {2} warning" -f $ordered.Count, $nCrit, $nWarn) -ForegroundColor White
-
-    # 6. Verdict
+    # Overall verdict
     Write-Host ''
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     if ($nCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
@@ -1053,11 +1052,15 @@ finally {
     Write-Host ''
     Invoke-PostMatchRecheck
 
+    # The compact report has no separate emulator section, so a never-seen emulator is logged as an alert.
+    if (-not $script:HdEverSeen) {
+        Add-Timeline 'WARNING' 'Emulator' 'HD-Player.exe was never seen running during the match'
+    }
+
     $integrity = Get-ScanIntegrity
     if ($integrity.Suspicious) {
         Add-Timeline 'CRITICAL' 'Integrity' ('Process Suspension / Tampering Detected: ' + ($integrity.Reasons -join ' '))
     }
 
-    $endedBy = if ($endedNormally) { "'Q' key pressed by player (normal end)" } else { 'INTERRUPTED (Ctrl+C / script error)' }
-    Show-PostMatchReport $endedBy $integrity
+    Show-PostMatchReport $integrity
 }
