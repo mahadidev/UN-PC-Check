@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.1 - OFFLINE / AUTO-START WATCHDOG + POST-MATCH AUDIT)
+ FF-AntiCheat.ps1  (v3.2 - OFFLINE / AUTO-START WATCHDOG + POST-MATCH AUDIT)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -18,6 +18,13 @@
       -> POST-MATCH AUDIT REPORT is displayed for moderators
          (pre-match score + findings, mid-match timeline, same SESSION code).
 
+ v3.2 CHANGES (false-positive fixes from clean Windows 11 testing)
+   - $BamIgnoreRegex now ignores VC_redist, WiX/Burn extractors, Python
+     installers and MSI Center temp extractors.
+   - Windows Store / UWP apps under C:\Program Files\WindowsApps\ are no
+     longer reported as "unsigned" (package-signed, not file-signed).
+   - "HD-Player.exe is not running yet" is now [INFO - CYAN], not a warning.
+
  WHAT THIS SCRIPT READS (and nothing else):
    - Windows Event Log: only IDs 1102 / 104 (log-cleared markers)
    - C:\Windows\Prefetch: file names/dates only (never contents)
@@ -26,6 +33,7 @@
    - BlueStacks bluestacks.conf (only root / ADB flags are examined)
    - BlueStacks UserScripts folder: file NAMES only
    - Running process list, file signatures, window styles, handle table
+   - Installed Store package locations (Get-AppxPackage, paths only)
 
  WHAT IT NEVER TOUCHES:
    - Documents, browser data, passwords, photos, chats, personal files
@@ -56,8 +64,34 @@ $LogAllNewProcesses  = $false
 # Unsigned files under these path prefixes are tolerated (e.g. a tournament tool, portable ShareX).
 $UnsignedAllowList = @()
 
-# Deleted BAM entries matching this regex are ignored (self-deleting updaters/installers).
-$BamIgnoreRegex = '(?i)(MicrosoftEdgeUpdate|GoogleUpdate|Update\.exe|squirrel|setup|install|unins|chrome_installer|OneDriveSetup|dismhost|MpCmdRun)'
+# Windows Store / UWP apps (C:\Program Files\WindowsApps\...) are signed at the PACKAGE level
+# (AppxSignature), not per file, so Get-AuthenticodeSignature reports them as NotSigned.
+#   $TrustWindowsApps             : $true = treat executables under WindowsApps as signed.
+#   $WindowsAppsRequireRegistered : $true = the executable must ALSO sit inside the install folder
+#                                   of a package registered with Windows (Get-AppxPackage). This stops
+#                                   a loose .exe dropped into WindowsApps from being trusted.
+#                                   If the package list cannot be read, the folder prefix alone is used.
+$TrustWindowsApps             = $true
+$WindowsAppsRequireRegistered = $true
+
+# Deleted BAM entries matching any of these patterns are ignored (self-deleting installers/updaters).
+$BamIgnorePatterns = @(
+    # Generic updaters / installers
+    'MicrosoftEdgeUpdate', 'GoogleUpdate', 'Update\.exe', 'squirrel', 'setup', 'install', 'unins',
+    'chrome_installer', 'OneDriveSetup', 'dismhost', 'MpCmdRun',
+    # Visual C++ redistributable bootstrappers
+    'VC_redist\.(x86|x64)\.exe',
+    # WiX Burn standard bootstrapper application
+    'wixstdba\.exe',
+    # Python installers (python-3.12.1.exe / python-3.12.1-amd64.exe)
+    'python-\d+\.\d+\.\d+(-amd64)?\.exe',
+    # MSI Center (self-updating Store app / extractor)
+    'MSI Center\.exe',
+    'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL',
+    # WiX / Burn temp extractor folders: \{GUID}\.cr\  \{GUID}\.be\  \{GUID}\.ba\
+    '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
+)
+$BamIgnoreRegex = '(?i)(' + ($BamIgnorePatterns -join '|') + ')'
 
 # Processes allowed to hold memory handles to HD-Player.exe.
 #  - System / emulator helpers:
@@ -297,6 +331,11 @@ $script:HdEverSeen            = $false
 $script:HdState               = 'WAITING'
 $script:LastTick              = Get-Date
 
+# Windows Store (UWP) package state - loaded lazily on first WindowsApps path
+$script:WindowsAppsRoot = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
+$script:AppxRoots       = $null
+$script:AppxLoaded      = $false
+
 function Get-Now { (Get-Date).ToString('yyyy-MM-dd hh:mm:ss tt') }
 
 function Format-Span([TimeSpan]$ts) {
@@ -315,8 +354,36 @@ function Hide-User([string]$Path) {
     return ($Path -replace '(?i)^([A-Z]:\\Users\\)[^\\]+', '${1}<user>')
 }
 
-function Add-Finding([string]$Category, [string]$Detail, [int]$Points, [string[]]$Items = @()) {
-    [void]$script:Findings.Add([pscustomobject]@{ Category = $Category; Detail = $Detail; Points = $Points; Items = $Items })
+# -Level is optional: leave empty to derive CRITICAL/WARNING from the points,
+# or pass 'INFO' for a purely informational note that does not count as a problem.
+function Add-Finding([string]$Category, [string]$Detail, [int]$Points, [string[]]$Items = @(), [string]$Level = '') {
+    [void]$script:Findings.Add([pscustomobject]@{ Category = $Category; Detail = $Detail; Points = $Points; Items = $Items; Level = $Level })
+}
+
+# Windows Store / UWP executables are package-signed, not file-signed.
+# Returns $true when the path is inside C:\Program Files\WindowsApps\ (and, if enabled,
+# inside the install folder of a package that is actually registered with Windows).
+function Test-WindowsAppsPath([string]$Path) {
+    if (-not $Path) { return $false }
+    if (-not $Path.StartsWith($script:WindowsAppsRoot, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    if (-not $WindowsAppsRequireRegistered) { return $true }
+
+    if (-not $script:AppxLoaded) {
+        $script:AppxLoaded = $true
+        try {
+            $roots = @(Get-AppxPackage -AllUsers -ErrorAction Stop |
+                       Where-Object { $_.InstallLocation } |
+                       ForEach-Object { $_.InstallLocation.TrimEnd('\') + '\' })
+            if ($roots.Count -gt 0) { $script:AppxRoots = $roots }
+        } catch { }
+    }
+    # Package list unavailable -> fall back to the protected-folder prefix alone.
+    if (-not $script:AppxRoots) { return $true }
+
+    foreach ($r in $script:AppxRoots) {
+        if ($Path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
 }
 
 # Returns $true when the file is NOT validly signed. Cached per path.
@@ -324,17 +391,22 @@ function Test-Unsigned([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
     if ($script:SigCache.ContainsKey($Path)) { return $script:SigCache[$Path] }
     $bad = $true
-    try { $bad = ((Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status -ne 'Valid') } catch { $bad = $true }
+    if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
+        $bad = $false    # Store / UWP package (e.g. Microsoft.StartExperiencesApp, WidgetsPlatformRuntime)
+    } else {
+        try { $bad = ((Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status -ne 'Valid') } catch { $bad = $true }
+    }
     foreach ($allowed in $UnsignedAllowList) { if ($Path -like "$allowed*") { $bad = $false } }
     $script:SigCache[$Path] = $bad
     return $bad
 }
 
-# High-contrast badge: [CRITICAL - RED] / [WARNING - YELLOW] / [CLEAN - GREEN]
+# High-contrast badge: [CRITICAL - RED] / [WARNING - YELLOW] / [INFO - CYAN] / [CLEAN - GREEN]
 function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @()) {
     switch ($Level) {
         'CRITICAL' { $tag = '[CRITICAL - RED]';   $bg = 'Red';    $fg = 'White'; $tc = 'Red' }
         'WARNING'  { $tag = '[WARNING - YELLOW]'; $bg = 'Yellow'; $fg = 'Black'; $tc = 'Yellow' }
+        'INFO'     { $tag = '[INFO - CYAN]';      $bg = 'Cyan';   $fg = 'Black'; $tc = 'Cyan' }
         default    { $tag = '[CLEAN - GREEN]';    $bg = 'Green';  $fg = 'Black'; $tc = 'Green' }
     }
     Write-Host " $tag " -NoNewline -ForegroundColor $fg -BackgroundColor $bg
@@ -636,7 +708,7 @@ if ($unsigned.Count -gt 0) {
 
 # Foreign memory handles on HD-Player.exe (validly signed Discord/OBS/NVIDIA/ShareX/Bandicam are ignored)
 if (-not (Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
-    Add-Finding 'MemoryHandle' 'HD-Player.exe is not running yet - handle check will run in the live watchdog' 0
+    Add-Finding 'MemoryHandle' 'HD-Player.exe is not running yet - handle check will run in the live watchdog once the emulator opens' 0 -Level 'INFO'
 }
 $preHandles = @(Get-HandleSuspects)
 foreach ($s in $preHandles) { Add-Finding 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle }
@@ -667,7 +739,7 @@ $checks = [ordered]@{
     Overlay         = 'Click-through overlay windows'
 }
 
-# Prints every check as a CLEAN / WARNING / CRITICAL badge (used pre-match AND in the final report).
+# Prints every check as a CLEAN / INFO / WARNING / CRITICAL badge (used pre-match AND in the final report).
 function Write-FindingsList {
     foreach ($key in $checks.Keys) {
         $hits = @($script:Findings | Where-Object { $_.Category -eq $key })
@@ -675,8 +747,12 @@ function Write-FindingsList {
             Write-Badge 'CLEAN' $checks[$key]
         } else {
             foreach ($f in $hits) {
-                $lvl = Get-Level $f.Points
-                Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
+                $lvl = if ($f.Level) { $f.Level } else { Get-Level $f.Points }
+                if ($lvl -eq 'INFO') {
+                    Write-Badge 'INFO' ("{0}: {1}" -f $checks[$key], $f.Detail) $f.Items
+                } else {
+                    Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
+                }
             }
         }
     }
@@ -907,9 +983,10 @@ $script:MatchStartTime = Get-Date
 $script:LastTick       = Get-Date
 Add-Timeline 'INFO' 'Session' "Match watchdog STARTED automatically (session #$sessionCode, scan every ${WatchdogSeconds}s)"
 $preLevel = if ($score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
-Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status), $($script:Findings.Count) finding(s)"
+$realFindingCount = @($script:Findings | Where-Object { $_.Level -ne 'INFO' }).Count
+Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status), $realFindingCount finding(s)"
 if ($script:HdEverSeen) { Add-Timeline 'INFO' 'Emulator' "HD-Player.exe already running at match start (PID(s): $($script:HdPids -join ','))" }
-else                    { Add-Timeline 'WARNING' 'Emulator' 'HD-Player.exe was NOT running at match start' }
+else                    { Add-Timeline 'INFO' 'Emulator' 'HD-Player.exe not running yet at match start (waiting for the player to open the emulator)' }
 
 # NOTE: no Clear-Host here - the pre-match summary must remain visible for the screen share.
 Write-Host ''
