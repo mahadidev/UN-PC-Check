@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.3 - OFFLINE / AUTO-START WATCHDOG + COMPACT AUDIT)
+ FF-AntiCheat.ps1  (v3.3 - OFFLINE / AUTO-START WATCHDOG, TAMPER-FOCUSED)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -8,32 +8,36 @@
  locally for live moderator review.
 
  FLOW
-   1. Pre-match scan   -> result is printed on screen (moderators read it
-                          on the screen share).
-   2. Watchdog starts AUTOMATICALLY right below the pre-match result
-      (no ENTER needed). MatchStartTime is set at that moment.
+   1. The scan starts immediately (no typing, no prompts) and the
+      PRE-MATCH result is printed on screen for moderators.
+   2. The watchdog starts AUTOMATICALLY right below the pre-match result.
+      MatchStartTime is set at that moment.
    3. Minimize this window and play. The watchdog keeps scanning and
       records everything in an in-memory timeline.
    4. After the match: restore this window, press 'Q'.
-      -> COMPACT POST-MATCH REPORT is displayed for moderators:
-         session verification, scan continuity, chronological alerts
-         and the final OVERALL verdict (same SESSION code as pre-match).
+      -> COMPACT POST-MATCH REPORT is displayed for moderators
+         (same SESSION code as pre-match).
 
- v3.3 CHANGES (minimalist moderator console)
-   - Header no longer shows the HWID line (and the HWID is no longer computed).
-   - Clean checks are NOT listed one by one. If everything is clean, a single
-     "[CLEAN - GREEN] All 9 system & emulator checks passed." line is shown.
-     Only WARNING / CRITICAL items are expanded with paths / timestamps.
-   - Post-match report reduced to: Session Verification, Scan Continuity
-     (PASS / TAMPERED), Chronological Alerts (only suspicious events) and
-     the OVERALL banner.
+ v3.3 CHANGES (focus ONLY on real modification / anti-forensic tampering)
+   - REMOVED the general "unsigned running programs" audit and score.
+     Normal background apps (Spotify, browsers, launchers...) are never
+     flagged, neither pre-match nor when launched mid-match.
+   - REMOVED the "signed program launched from Temp/Downloads" warning.
+   - REMOVED the IGN / Team prompts and header lines (zero typing).
+   - REMOVED all beep code (silent operation).
+   - Ultra-clean output: if nothing is wrong, a single line is shown:
+       [CLEAN - GREEN] All system & emulator checks passed.
+     Paths, timestamps and mechanisms are printed ONLY for WARNING /
+     CRITICAL items.
 
- v3.2 CHANGES (false-positive fixes from clean Windows 11 testing)
-   - $BamIgnoreRegex now ignores VC_redist, WiX/Burn extractors, Python
-     installers and MSI Center temp extractors.
-   - Windows Store / UWP apps under C:\Program Files\WindowsApps\ are no
-     longer reported as "unsigned" (package-signed, not file-signed).
-   - "HD-Player.exe is not running yet" is now [INFO - CYAN], not a warning.
+ STILL DETECTED
+   - AutoHotkey (running pre-match or launched mid-match)
+   - Foreign VM_READ / VM_WRITE handles on HD-Player.exe
+   - Unsigned click-through topmost overlay windows (ESP panels)
+   - BlueStacks root / ADB flags and UserScripts macros
+   - Anti-forensics: Event log clears (1102 / 104), Prefetch wipe,
+     self-deleted executables (BAM), USN journal reset
+   - Scan Continuity (watchdog suspended / frozen / scans missing)
 
  WHAT THIS SCRIPT READS (and nothing else):
    - Windows Event Log: only IDs 1102 / 104 (log-cleared markers)
@@ -42,7 +46,8 @@
    - fsutil USN journal metadata
    - BlueStacks bluestacks.conf (only root / ADB flags are examined)
    - BlueStacks UserScripts folder: file NAMES only
-   - Running process list, file signatures, window styles, handle table
+   - Running process list, file signatures (for handle owners and
+     overlay windows only), window styles, handle table
    - Installed Store package locations (Get-AppxPackage, paths only)
 
  WHAT IT NEVER TOUCHES:
@@ -68,10 +73,7 @@ $MaskUserNames       = $true  # Show C:\Users\<user>\... instead of the real Win
 $ScanTolerance       = 0.80   # Completed scans must be >= 80% of expected scans
 $StallThresholdSec   = 30     # A gap longer than this between loop ticks = frozen/suspended
 
-# Timeline verbosity: $true also logs every new SIGNED program launch as INFO (can be noisy)
-$LogAllNewProcesses  = $false
-
-# Unsigned files under these path prefixes are tolerated (e.g. a tournament tool, portable ShareX).
+# Unsigned files under these path prefixes are tolerated by the overlay / handle-owner checks.
 $UnsignedAllowList = @('C:\Program Files\BlueStacks', 'C:\Program Files\BlueStacks_nxt', 'C:\Program Files\BlueStacks_msi2', 'C:\Program Files\MSI App Player')
 
 # Windows Store / UWP apps (C:\Program Files\WindowsApps\...) are signed at the PACKAGE level
@@ -127,7 +129,6 @@ $W = @{
     BsRoot            = 60
     BsAdb             = 35
     VmHandle          = 70
-    UnsignedProc      = 8    # each, capped at 25
     AutoHotkey        = 25
     MacroJson         = 25
     OverlayUnsigned   = 25
@@ -397,12 +398,13 @@ function Test-WindowsAppsPath([string]$Path) {
 }
 
 # Returns $true when the file is NOT validly signed. Cached per path.
+# Used ONLY to vet handle owners and overlay windows (never to flag ordinary programs).
 function Test-Unsigned([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
     if ($script:SigCache.ContainsKey($Path)) { return $script:SigCache[$Path] }
     $bad = $true
     if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
-        $bad = $false    # Store / UWP package (e.g. Microsoft.StartExperiencesApp, WidgetsPlatformRuntime)
+        $bad = $false    # Store / UWP package
     } else {
         try { $bad = ((Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status -ne 'Valid') } catch { $bad = $true }
     }
@@ -439,7 +441,7 @@ function Write-TimelineLine($e) {
 
 function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WARNING' } }
 
-# Anti-spoof live header: exact local time (with seconds), IGN, team, session code.
+# Anti-spoof live header: exact local time (with seconds) and session code.
 function Show-Header([string]$Title) {
     $bar = '=' * 80
     Write-Host ''
@@ -447,8 +449,6 @@ function Show-Header([string]$Title) {
     Write-Host "  FF-ANTICHEAT  |  $Title" -ForegroundColor White
     Write-Host $bar -ForegroundColor Cyan
     Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor Yellow
-    Write-Host "  PLAYER IGN : $ign" -ForegroundColor White
-    Write-Host "  TEAM       : $team" -ForegroundColor White
     Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor Yellow
     Write-Host $bar -ForegroundColor Cyan
     Write-Host ''
@@ -482,12 +482,6 @@ function Write-AlertBlock([string[]]$Rows) {
     Write-Host ''
 }
 
-function Invoke-AlertBeep {
-    for ($n = 0; $n -lt 3; $n++) {
-        # try { [console]::beep(1000, 500) } catch { }
-    }
-}
-
 # Hashes the suspect immediately (before a self-deleting cleaner can remove it),
 # records it in the timeline and shows the alert. Nothing is sent anywhere.
 function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
@@ -502,12 +496,11 @@ function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
         '',
         "REASON  : $Reason",
         "TIME    : $stamp",
-        "SESSION : #$sessionCode    PLAYER: $ign ($team)",
+        "SESSION : #$sessionCode",
         "PROCESS : $($S.Name) (PID $($S.ProcId))",
         "PATH    : $pathShown",
         "SHA-256 : $hash",
         "DETAIL  : $($S.Detail)")
-    Invoke-AlertBeep
 }
 
 # ---------------------------------------------------------------
@@ -608,11 +601,8 @@ function Get-DeletedExes {
 }
 
 # ---------------------------------------------------------------
-# 4. PLAYER IDENTIFICATION + SESSION CODE
+# 4. SESSION CODE  (no prompts - the scan starts immediately)
 # ---------------------------------------------------------------
-# do { $ign  = (Read-Host "Enter your In-Game Name (IGN)").Trim() } while (-not $ign)
-# do { $team = (Read-Host "Enter your Team Name").Trim() }        while (-not $team)
-
 $sessionCode = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 10000)
 
 Show-Header 'LIVE SCAN STARTED'
@@ -694,19 +684,8 @@ foreach ($dir in $bsDirs) {
     }
 }
 
-Write-Host "[*] Auditing running processes..." -ForegroundColor Cyan
-$self  = $PID
-$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $self })
-
-$unsigned = New-Object System.Collections.ArrayList
-foreach ($p in $procs) {
-    $path = $null; try { $path = $p.Path } catch { }
-    if ($path -and (Test-Unsigned $path) -and ($unsigned -notcontains (Hide-User $path))) { [void]$unsigned.Add((Hide-User $path)) }
-}
-if ($unsigned.Count -gt 0) {
-    $pts = [Math]::Min(25, $W.UnsignedProc * $unsigned.Count)
-    Add-Finding 'UnsignedProcess' "Unsigned running programs: $($unsigned.Count)" $pts @($unsigned)
-}
+Write-Host "[*] Checking emulator memory access, macros and overlays..." -ForegroundColor Cyan
+$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
 
 # Foreign memory handles on HD-Player.exe (validly signed Discord/OBS/NVIDIA/ShareX/Bandicam are ignored)
 if (-not (Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
@@ -730,23 +709,21 @@ elseif ($score -le 59) { $status = 'WARNING';             $level = 'WARNING';  $
 else                   { $status = 'FLAGGED / HIGH RISK'; $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
 
 $checks = [ordered]@{
-    EventLog        = 'Event log wipe (Event 1102 / 104)'
-    Prefetch        = 'Prefetch integrity'
-    BAM             = 'Deleted executables (BAM history)'
-    USN             = 'USN journal'
-    BlueStacks      = 'BlueStacks root / ADB flags'
-    Macro           = 'Macros (AutoHotkey / BlueStacks scripts)'
-    UnsignedProcess = 'Unsigned running programs'
-    MemoryHandle    = 'Memory handles on HD-Player.exe'
-    Overlay         = 'Click-through overlay windows'
+    EventLog     = 'Event log wipe (Event 1102 / 104)'
+    Prefetch     = 'Prefetch integrity'
+    BAM          = 'Deleted executables (BAM history)'
+    USN          = 'USN journal'
+    BlueStacks   = 'BlueStacks root / ADB flags'
+    Macro        = 'Macros (AutoHotkey / BlueStacks scripts)'
+    MemoryHandle = 'Memory handles on HD-Player.exe'
+    Overlay      = 'Click-through overlay windows'
 }
 
-# Minimalist findings list (pre-match only):
-#   - Only checks with a WARNING / CRITICAL result are expanded (details, paths, timestamps).
-#   - Clean checks are collapsed into ONE summary line.
+# Ultra-clean findings list (pre-match only):
+#   - Nothing wrong  -> ONE green line.
+#   - Something wrong -> only the flagged checks are expanded (details, paths, timestamps).
 #   - Purely informational notes are shown as a short [INFO - CYAN] line.
 function Write-FindingsList {
-    $total   = $checks.Count
     $flagged = 0
     $notes   = @()
 
@@ -765,12 +742,7 @@ function Write-FindingsList {
         foreach ($f in $info) { $notes += ("{0}: {1}" -f $checks[$key], $f.Detail) }
     }
 
-    $passed = $total - $flagged
-    if ($flagged -eq 0) {
-        Write-Badge 'CLEAN' "All $total system & emulator checks passed."
-    } elseif ($passed -gt 0) {
-        Write-Badge 'CLEAN' "$passed other check(s) passed."
-    }
+    if ($flagged -eq 0) { Write-Badge 'CLEAN' 'All system & emulator checks passed.' }
     foreach ($n in $notes) { Write-Badge 'INFO' $n }
 }
 
@@ -802,7 +774,6 @@ function Invoke-WatchdogScan {
         Add-Timeline 'WARNING' 'Emulator' "$what (interruption #$($script:HdPlayerInterruptions), PID(s) gone: $($gone -join ','))"
         Write-Host ''
         Write-Badge 'WARNING' "$what at $(Get-Now)"
-        # try { [console]::beep(700, 300) } catch { }
     }
     if ($new.Count -gt 0) {
         if ($script:HdEverSeen) { Add-Timeline 'WARNING' 'Emulator' "HD-Player.exe started again (PID(s): $($new -join ','))" }
@@ -812,30 +783,14 @@ function Invoke-WatchdogScan {
     $script:HdPids  = $curPids
     $script:HdState = if ($hdNow) { 'RUNNING' } else { 'NOT RUNNING' }
 
-    # 2. Newly launched processes
-    foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
-        $key = $null; try { $key = "$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
-        if ($known.ContainsKey($key)) { continue }
-        $known[$key] = $true
-        if ($p.Id -eq $PID) { continue }
-
+    # 2. AutoHotkey launched mid-match (ordinary programs are intentionally NOT inspected)
+    foreach ($p in @(Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue)) {
+        $key = $null; try { $key = "ahk:$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
+        if ($alerted.ContainsKey($key)) { continue }
+        $alerted[$key] = $true
         $path = $null; try { $path = $p.Path } catch { }
         $stub = [pscustomobject]@{ Name = $p.ProcessName; ProcId = $p.Id; Path = $path; Detail = "PID $($p.Id)" }
-
-        if ($p.ProcessName -like 'AutoHotkey*') {
-            Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
-            continue
-        }
-        if (-not $path) { continue }
-        if (Test-Unsigned $path) {
-            Invoke-CheatAlert $stub 'Unsigned executable launched mid-match' 'Process'
-            continue
-        }
-        if ($path -match '(?i)\\(Temp|Downloads)\\') {
-            Add-Timeline 'WARNING' 'Process' "Signed program launched from Temp/Downloads: $($p.ProcessName) - $(Hide-User $path)"
-            continue
-        }
-        if ($LogAllNewProcesses) { Add-Timeline 'INFO' 'Process' "New signed program: $($p.ProcessName) - $(Hide-User $path)" }
+        Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
     }
 
     # 3. New VM_READ / VM_WRITE handles on HD-Player.exe
@@ -909,8 +864,10 @@ function Invoke-PostMatchRecheck {
     } catch { }
 }
 
-# --- COMPACT POST-MATCH REPORT --------------------------------------------
-#   1. Session Verification  2. Scan Continuity  3. Chronological Alerts  + OVERALL verdict
+# --- ULTRA-CLEAN POST-MATCH REPORT ----------------------------------------
+#   Session verification is always shown. Scan Continuity and Chronological
+#   Alerts are expanded ONLY when something is wrong. If everything is fine,
+#   a single [CLEAN - GREEN] line is printed.
 function Show-PostMatchReport($Integrity) {
     Clear-Host
     Show-Header 'POST-MATCH AUDIT REPORT'
@@ -922,28 +879,24 @@ function Show-PostMatchReport($Integrity) {
     Write-Host ("  Match end    : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Duration     : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
 
-    # 2. Scan continuity (PASS / TAMPERED)
-    Write-Section '2. SCAN CONTINUITY'
-    if ($Integrity.Suspicious) {
-        Write-Badge 'CRITICAL' 'TAMPERED - Process Suspension / Tampering Detected' $Integrity.Reasons
-    } elseif ($Integrity.Expected -lt 3) {
-        Write-Badge 'CLEAN' 'PASS - no gaps detected (match too short for a full continuity check).'
-    } else {
-        Write-Badge 'CLEAN' "PASS - watchdog ran for the whole match ($($Integrity.Completed) of $($Integrity.Expected) scans)."
-    }
-
-    # 3. Chronological alerts (WARNING / CRITICAL only; integrity events are covered by section 2)
-    Write-Section '3. CHRONOLOGICAL ALERTS'
+    # Suspicious events only (integrity events are covered by the continuity section)
     $alerts = @($script:TimelineLog |
                 Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' } |
                 Sort-Object Time)
-    if ($alerts.Count -eq 0) {
-        Write-Badge 'CLEAN' 'No suspicious files, processes or handles were recorded.'
-    } else {
-        foreach ($e in $alerts) { Write-TimelineLine $e }
-    }
     $nCrit = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $nWarn = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
+
+    # 2. Scan continuity - shown only when tampered
+    if ($Integrity.Suspicious) {
+        Write-Section '2. SCAN CONTINUITY'
+        Write-Badge 'CRITICAL' 'TAMPERED - Process Suspension / Tampering Detected' $Integrity.Reasons
+    }
+
+    # 3. Chronological alerts - shown only when there are any
+    if ($alerts.Count -gt 0) {
+        Write-Section '3. CHRONOLOGICAL ALERTS'
+        foreach ($e in $alerts) { Write-TimelineLine $e }
+    }
 
     # Overall verdict
     Write-Host ''
@@ -953,7 +906,7 @@ function Show-PostMatchReport($Integrity) {
     } elseif ($nWarn -gt 0 -or $score -ge 25 -or $script:HdPlayerInterruptions -gt 0) {
         Write-Host '  OVERALL: [WARNING - YELLOW]  Moderator judgment needed.  ' -ForegroundColor Black -BackgroundColor Yellow
     } else {
-        Write-Host '  OVERALL: [CLEAN - GREEN]  No suspicious activity recorded.  ' -ForegroundColor Black -BackgroundColor Green
+        Write-Badge 'CLEAN' 'All system & emulator checks passed.'
     }
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     Write-Host ''
@@ -965,14 +918,10 @@ function Show-PostMatchReport($Integrity) {
 #    the ticking [WATCHDOG ACTIVE] line are printed directly below it.
 # ---------------------------------------------------------------
 
-# Baseline: everything already running is "known"
-$known = @{}
-foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
-    try { $known["$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { }
-}
-# Suspects already shown in the pre-match scan are not re-alerted every cycle
+# Suspects already shown in the pre-match scan are not re-alerted every cycle.
 $alerted = @{}
 foreach ($s in ($preHandles + $preOverlays)) { $alerted[$s.Key] = $true }
+foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
 
 $script:HdPids     = @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $script:HdEverSeen = ($script:HdPids.Count -gt 0)
@@ -1019,9 +968,8 @@ try {
                 '',
                 "FROZEN FOR : $([int]$gap) seconds",
                 "RESUMED AT : $(Get-Now)",
-                "SESSION    : #$sessionCode    PLAYER: $ign ($team)",
+                "SESSION    : #$sessionCode",
                 'Possible process suspension or tampering (or the PC went to sleep).')
-            Invoke-AlertBeep
         }
         $script:LastTick = $nowTick
 
@@ -1052,7 +1000,7 @@ finally {
     Write-Host ''
     Invoke-PostMatchRecheck
 
-    # The compact report has no separate emulator section, so a never-seen emulator is logged as an alert.
+    # A never-seen emulator is logged as an alert.
     if (-not $script:HdEverSeen) {
         Add-Timeline 'WARNING' 'Emulator' 'HD-Player.exe was never seen running during the match'
     }
