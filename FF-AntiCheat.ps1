@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.3 - OFFLINE / AUTO-START WATCHDOG, TAMPER-FOCUSED)
+ FF-AntiCheat.ps1  (v3.4 - OFFLINE / AUTO-START WATCHDOG, ZERO FALSE-ACCUSATION)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -16,21 +16,25 @@
       records everything in an in-memory timeline.
    4. After the match: restore this window, press 'Q'.
       -> COMPACT POST-MATCH REPORT is displayed for moderators
-         (same SESSION code as pre-match).
+         (same SESSION code as pre-match), including the EXACT list of
+         any WARNING / CRITICAL findings from the pre-match scan.
 
- v3.3 CHANGES (focus ONLY on real modification / anti-forensic tampering)
-   - REMOVED the general "unsigned running programs" audit and score.
-     Normal background apps (Spotify, browsers, launchers...) are never
-     flagged, neither pre-match nor when launched mid-match.
-   - REMOVED the "signed program launched from Temp/Downloads" warning.
-   - REMOVED the IGN / Team prompts and header lines (zero typing).
-   - REMOVED all beep code (silent operation).
-   - Ultra-clean output: if nothing is wrong, a single line is shown:
-       [CLEAN - GREEN] All system & emulator checks passed.
-     Paths, timestamps and mechanisms are printed ONLY for WARNING /
-     CRITICAL items.
+ v3.4 CHANGES (strict Zero False-Accusation / 90%+ confidence standard,
+               safe for AtlasOS / Ghost Spectre / ReviOS style builds)
+   - PREFETCH: if EnablePrefetcher = 0 (or the SysMain service is
+     disabled/stopped) this is shown ONLY as [INFO - CYAN] (0 points) and
+     the empty / fresh-wipe checks are skipped. "Prefetch empty" and
+     "Prefetch fresh wipe" are CRITICAL only when Prefetch is really enabled.
+   - USN JOURNAL: creation dates older than 2 hours are ignored (0 points).
+     Flagged only if recreated within the last 2 hours, or if journaling
+     is completely disabled.
+   - NEW: Kernel Test-Signing (TESTSIGNING via SystemStartOptions / bcdedit)
+     -> [CRITICAL - RED] (+60).
+   - NEW: Secure Boot / Legacy BIOS -> [INFO - CYAN] only (0 points).
+   - POST-MATCH REPORT now prints the exact pre-match WARNING / CRITICAL
+     findings (reasons, paths, timestamps) instead of a bare count.
 
- STILL DETECTED
+ STILL DETECTED (unchanged from v3.3)
    - AutoHotkey (running pre-match or launched mid-match)
    - Foreign VM_READ / VM_WRITE handles on HD-Player.exe
    - Unsigned click-through topmost overlay windows (ESP panels)
@@ -42,8 +46,11 @@
  WHAT THIS SCRIPT READS (and nothing else):
    - Windows Event Log: only IDs 1102 / 104 (log-cleared markers)
    - C:\Windows\Prefetch: file names/dates only (never contents)
+   - Prefetch registry setting + SysMain service state
    - BAM registry key: paths + timestamps of recently run .exe files
    - fsutil USN journal metadata
+   - Boot options: SystemStartOptions registry value, bcdedit {current}
+     (test-signing flag only), Confirm-SecureBootUEFI
    - BlueStacks bluestacks.conf (only root / ADB flags are examined)
    - BlueStacks UserScripts folder: file NAMES only
    - Running process list, file signatures (for handle owners and
@@ -66,7 +73,8 @@
 # ---------------------------------------------------------------
 $WatchdogSeconds     = 10     # Mid-match scan interval
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
-$PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
+$PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this (only checked when Prefetch is enabled)
+$UsnRecentHrs        = 2      # USN journal is flagged only if (re)created within this many hours
 $MaskUserNames       = $true  # Show C:\Users\<user>\... instead of the real Windows user name
 
 # Scan Integrity Check
@@ -119,13 +127,13 @@ $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam
 # ---------------------------------------------------------------
 $W = @{
     EventLogCleared   = 60
-    PrefetchEmpty     = 50
-    PrefetchDisabled  = 20
-    PrefetchFresh     = 40
+    PrefetchEmpty     = 50   # only when Prefetch is actually enabled
+    PrefetchFresh     = 50   # only when Prefetch is actually enabled
     BamDeletedFirst   = 60
     BamDeletedExtra   = 10   # each additional (total capped at 80)
     UsnInactive       = 35
     UsnRecent         = 30
+    TestSigning       = 60
     BsRoot            = 60
     BsAdb             = 35
     VmHandle          = 70
@@ -341,6 +349,8 @@ $script:HdPids                = @()
 $script:HdEverSeen            = $false
 $script:HdState               = 'WAITING'
 $script:LastTick              = Get-Date
+$script:PreMatchTime          = $null
+$script:PreMatchFlagged       = @()
 
 # Windows Store (UWP) package state - loaded lazily on first WindowsApps path
 $script:WindowsAppsRoot = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
@@ -365,9 +375,12 @@ function Hide-User([string]$Path) {
     return ($Path -replace '(?i)^([A-Z]:\\Users\\)[^\\]+', '${1}<user>')
 }
 
-# -Level is optional: leave empty to derive CRITICAL/WARNING from the points,
-# or pass 'INFO' for a purely informational note that does not count as a problem.
+function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WARNING' } }
+
+# -Level is optional: leave empty to derive INFO (0 points) / CRITICAL / WARNING from the points,
+# or pass 'INFO' / 'WARNING' / 'CRITICAL' explicitly. INFO findings never count as a problem.
 function Add-Finding([string]$Category, [string]$Detail, [int]$Points, [string[]]$Items = @(), [string]$Level = '') {
+    if (-not $Level) { $Level = if ($Points -le 0) { 'INFO' } else { Get-Level $Points } }
     [void]$script:Findings.Add([pscustomobject]@{ Category = $Category; Detail = $Detail; Points = $Points; Items = $Items; Level = $Level })
 }
 
@@ -414,7 +427,8 @@ function Test-Unsigned([string]$Path) {
 }
 
 # High-contrast badge: [CRITICAL - RED] / [WARNING - YELLOW] / [INFO - CYAN] / [CLEAN - GREEN]
-function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @()) {
+# -All prints every sub-item (used for full evidence in the post-match report).
+function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @(), [switch]$All) {
     switch ($Level) {
         'CRITICAL' { $tag = '[CRITICAL - RED]';   $bg = 'Red';    $fg = 'White'; $tc = 'Red' }
         'WARNING'  { $tag = '[WARNING - YELLOW]'; $bg = 'Yellow'; $fg = 'Black'; $tc = 'Yellow' }
@@ -423,8 +437,9 @@ function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @()) {
     }
     Write-Host " $tag " -NoNewline -ForegroundColor $fg -BackgroundColor $bg
     Write-Host " $Text" -ForegroundColor $tc
-    foreach ($i in ($Items | Select-Object -First 10)) { Write-Host "      - $i" -ForegroundColor $tc }
-    if ($Items.Count -gt 10) { Write-Host "      ... and $($Items.Count - 10) more" -ForegroundColor $tc }
+    $shown = if ($All) { @($Items) } else { @($Items | Select-Object -First 10) }
+    foreach ($i in $shown) { Write-Host "      - $i" -ForegroundColor $tc }
+    if (-not $All -and $Items.Count -gt 10) { Write-Host "      ... and $($Items.Count - 10) more" -ForegroundColor $tc }
 }
 
 # One timeline row: time + colored badge + category + message.
@@ -438,8 +453,6 @@ function Write-TimelineLine($e) {
     Write-Host " $tag " -NoNewline -ForegroundColor $fg -BackgroundColor $bg
     Write-Host (' {0}: {1}' -f $e.Category, $e.Message) -ForegroundColor $tc
 }
-
-function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WARNING' } }
 
 # Anti-spoof live header: exact local time (with seconds) and session code.
 function Show-Header([string]$Title) {
@@ -620,17 +633,33 @@ try {
     if ($sys.Count -gt 0) { Add-Finding 'EventLog' "System log cleared (Event 104) at $($sys[0].TimeCreated)" $W.EventLogCleared }
 } catch { }
 
+# PREFETCH (v3.4): optimized Windows builds (AtlasOS, Ghost Spectre, ReviOS...) disable Prefetch / SysMain.
+# When Prefetch is disabled, an empty folder is NORMAL, so the wipe checks run ONLY if it is really enabled.
 Write-Host "[*] Checking Prefetch..." -ForegroundColor Cyan
 try {
-    $pfReg = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -ErrorAction SilentlyContinue
-    if ($pfReg -and $pfReg.EnablePrefetcher -eq 0) { Add-Finding 'Prefetch' 'Prefetcher disabled in registry (EnablePrefetcher=0)' $W.PrefetchDisabled }
-    $pf = @(Get-ChildItem 'C:\Windows\Prefetch' -Filter *.pf -Force -ErrorAction Stop)
-    if ($pf.Count -eq 0) {
-        Add-Finding 'Prefetch' 'Prefetch folder is empty (possible wipe)' $W.PrefetchEmpty
+    $pfReg  = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -ErrorAction SilentlyContinue
+    $pfMode = $null
+    if ($pfReg -and $null -ne $pfReg.EnablePrefetcher) { $pfMode = [int]$pfReg.EnablePrefetcher }
+
+    $sysMain    = Get-Service -Name 'SysMain' -ErrorAction SilentlyContinue
+    $sysMainOff = ($sysMain -and ($sysMain.StartType -eq 'Disabled' -or $sysMain.Status -ne 'Running'))
+
+    if ($null -eq $pfMode) {
+        Add-Finding 'Prefetch' 'Prefetcher setting could not be read - Prefetch wipe checks skipped (0 points)' 0 -Level 'INFO'
+    } elseif ($pfMode -eq 0) {
+        Add-Finding 'Prefetch' 'Prefetcher disabled (EnablePrefetcher=0) - common on gaming/optimized Windows builds; wipe checks skipped (0 points)' 0 -Level 'INFO'
+    } elseif ($sysMainOff) {
+        Add-Finding 'Prefetch' 'SysMain service is disabled/stopped (no Prefetch files are written) - common on optimized Windows; wipe checks skipped (0 points)' 0 -Level 'INFO'
     } else {
-        $oldest = $pf | Sort-Object CreationTime | Select-Object -First 1
-        if ($oldest.CreationTime -gt (Get-Date).AddMinutes(-$PrefetchMinAgeMin)) {
-            Add-Finding 'Prefetch' "Oldest Prefetch file is only $([int]((Get-Date) - $oldest.CreationTime).TotalMinutes) min old (possible wipe)" $W.PrefetchFresh
+        $pf = @(Get-ChildItem 'C:\Windows\Prefetch' -Filter *.pf -Force -ErrorAction Stop)
+        if ($pf.Count -eq 0) {
+            Add-Finding 'Prefetch' "Prefetch folder is empty while Prefetch is ENABLED (EnablePrefetcher=$pfMode) - possible wipe" $W.PrefetchEmpty -Level 'CRITICAL'
+        } else {
+            $oldest = $pf | Sort-Object CreationTime | Select-Object -First 1
+            if ($oldest.CreationTime -gt (Get-Date).AddMinutes(-$PrefetchMinAgeMin)) {
+                $ageMin = [int]((Get-Date) - $oldest.CreationTime).TotalMinutes
+                Add-Finding 'Prefetch' "Fresh Prefetch wipe: oldest Prefetch file is only $ageMin min old (created $($oldest.CreationTime.ToString('yyyy-MM-dd hh:mm:ss tt'))) while Prefetch is ENABLED (EnablePrefetcher=$pfMode)" $W.PrefetchFresh -Level 'CRITICAL'
+            }
         }
     }
 } catch { }
@@ -644,18 +673,50 @@ if ($preBam.Count -gt 0) {
     Add-Finding 'BAM' "Self-deleted executables found: $($preBam.Count)" $pts $deletedExes
 }
 
+# USN JOURNAL (v3.4): journals created days ago are normal (Windows install / update / cleanup).
+# Flag ONLY a journal (re)created within the last $UsnRecentHrs hours, or journaling completely disabled.
 Write-Host "[*] Checking USN journal..." -ForegroundColor Cyan
 try {
     $usn = (& fsutil usn queryjournal C: 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0) {
-        Add-Finding 'USN' 'USN journal is not active on C:' $W.UsnInactive
+        Add-Finding 'USN' 'USN journal is not active on C: (journaling disabled)' $W.UsnInactive
     } elseif ($usn -match 'ID\s*:\s*0x([0-9a-fA-F]+)') {
         $created = [DateTime]::FromFileTimeUtc([Convert]::ToInt64($Matches[1], 16)).ToLocalTime()
-        if ($created -gt (Get-Date).AddDays(-7) -and $created -lt (Get-Date).AddMinutes(1)) {
-            Add-Finding 'USN' "USN journal was (re)created on $created" $W.UsnRecent
+        $ageMin  = ((Get-Date) - $created).TotalMinutes
+        if ($ageMin -ge -1 -and $ageMin -le ($UsnRecentHrs * 60)) {
+            Add-Finding 'USN' "USN journal was recreated on $($created.ToString('yyyy-MM-dd hh:mm:ss tt')) ($([int]$ageMin) min before the scan - within the last $UsnRecentHrs h)" $W.UsnRecent
         }
+        # Older than $UsnRecentHrs hours -> ignored (0 points).
     }
 } catch { }
+
+# KERNEL TEST-SIGNING + SECURE BOOT (v3.4)
+Write-Host "[*] Checking kernel test-signing and Secure Boot..." -ForegroundColor Cyan
+$testSignSource = $null
+try {
+    $sso = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'SystemStartOptions' -ErrorAction Stop).SystemStartOptions
+    if ($sso -match '(?i)\bTESTSIGNING\b') { $testSignSource = 'SystemStartOptions - active in the current boot' }
+} catch { }
+if (-not $testSignSource) {
+    try {
+        $bcd = (& bcdedit /enum '{current}' 2>&1) -join "`n"
+        if ($LASTEXITCODE -eq 0 -and $bcd -match '(?im)^\s*testsigning\s+(Yes|On|True)\s*$') {
+            $testSignSource = 'bcdedit - enabled in the boot configuration (active after the next reboot)'
+        }
+    } catch { }
+}
+if ($testSignSource) {
+    Add-Finding 'TestSigning' "Windows is in kernel TEST-SIGNING mode (unsigned kernel drivers allowed) - source: $testSignSource" $W.TestSigning
+}
+
+try {
+    $sb = Confirm-SecureBootUEFI -ErrorAction Stop
+    if (-not $sb) {
+        Add-Finding 'SecureBoot' 'Secure Boot is disabled (informational only - never penalized, 0 points)' 0 -Level 'INFO'
+    }
+} catch {
+    Add-Finding 'SecureBoot' 'Secure Boot state unavailable (Legacy BIOS or unsupported firmware) - informational only (0 points)' 0 -Level 'INFO'
+}
 
 # ---------------------------------------------------------------
 # 6. BLUESTACKS INTEGRITY + CHEAT DETECTION
@@ -703,16 +764,23 @@ foreach ($s in $preOverlays) { Add-Finding 'Overlay' $s.Detail $W.OverlayUnsigne
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
 # ---------------------------------------------------------------
-$score = [Math]::Min(100, [int](($script:Findings | Measure-Object Points -Sum).Sum))
-if     ($score -le 24) { $status = 'CLEAN';               $level = 'CLEAN';    $bg = 'Green';  $fg = 'Black' }
-elseif ($score -le 59) { $status = 'WARNING';             $level = 'WARNING';  $bg = 'Yellow'; $fg = 'Black' }
-else                   { $status = 'FLAGGED / HIGH RISK'; $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
+$score       = [Math]::Min(100, [int](($script:Findings | Measure-Object Points -Sum).Sum))
+$hasCritical = (@($script:Findings | Where-Object { $_.Level -eq 'CRITICAL' }).Count -gt 0)
+if     ($hasCritical -or $score -ge 60) { $status = 'FLAGGED / HIGH RISK'; $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
+elseif ($score -ge 25)                  { $status = 'WARNING';             $level = 'WARNING';  $bg = 'Yellow'; $fg = 'Black' }
+else                                    { $status = 'CLEAN';               $level = 'CLEAN';    $bg = 'Green';  $fg = 'Black' }
+
+# Saved so the POST-MATCH report can print the exact evidence (not just a count).
+$script:PreMatchTime    = Get-Date
+$script:PreMatchFlagged = @($script:Findings | Where-Object { $_.Level -ne 'INFO' })
 
 $checks = [ordered]@{
     EventLog     = 'Event log wipe (Event 1102 / 104)'
     Prefetch     = 'Prefetch integrity'
     BAM          = 'Deleted executables (BAM history)'
     USN          = 'USN journal'
+    TestSigning  = 'Kernel test-signing mode'
+    SecureBoot   = 'Secure Boot'
     BlueStacks   = 'BlueStacks root / ADB flags'
     Macro        = 'Macros (AutoHotkey / BlueStacks scripts)'
     MemoryHandle = 'Memory handles on HD-Player.exe'
@@ -722,7 +790,7 @@ $checks = [ordered]@{
 # Ultra-clean findings list (pre-match only):
 #   - Nothing wrong  -> ONE green line.
 #   - Something wrong -> only the flagged checks are expanded (details, paths, timestamps).
-#   - Purely informational notes are shown as a short [INFO - CYAN] line.
+#   - Purely informational notes are shown as a short [INFO - CYAN] line (0 points).
 function Write-FindingsList {
     $flagged = 0
     $notes   = @()
@@ -865,9 +933,9 @@ function Invoke-PostMatchRecheck {
 }
 
 # --- ULTRA-CLEAN POST-MATCH REPORT ----------------------------------------
-#   Session verification is always shown. Scan Continuity and Chronological
-#   Alerts are expanded ONLY when something is wrong. If everything is fine,
-#   a single [CLEAN - GREEN] line is printed.
+#   Session verification is always shown. The exact pre-match findings, Scan
+#   Continuity and Chronological Alerts are expanded ONLY when something is
+#   wrong. If everything is fine, a single [CLEAN - GREEN] line is printed.
 function Show-PostMatchReport($Integrity) {
     Clear-Host
     Show-Header 'POST-MATCH AUDIT REPORT'
@@ -879,31 +947,45 @@ function Show-PostMatchReport($Integrity) {
     Write-Host ("  Match end    : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Duration     : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
 
-    # Suspicious events only (integrity events are covered by the continuity section)
+    # 2. Exact pre-match evidence (WARNING / CRITICAL only; INFO notes are not repeated)
+    $preFlagged = @($script:PreMatchFlagged)
+    $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+    $preWarn    = @($preFlagged | Where-Object { $_.Level -eq 'WARNING'  }).Count
+    if ($preFlagged.Count -gt 0) {
+        Write-Section '2. PRE-MATCH FINDINGS (EXACT EVIDENCE)'
+        Write-Host ("  Pre-match scan ran at {0}  |  risk score {1} / 100  |  {2}" -f $script:PreMatchTime.ToString('yyyy-MM-dd hh:mm:ss tt'), $score, $status) -ForegroundColor White
+        foreach ($f in $preFlagged) {
+            $lbl = if ($checks.Contains($f.Category)) { $checks[$f.Category] } else { $f.Category }
+            Write-Badge $f.Level ("{0}: {1}  (+{2})" -f $lbl, $f.Detail, $f.Points) $f.Items -All
+        }
+    }
+
+    # Mid-match / post-match suspicious events (integrity events are covered by the continuity section;
+    # the pre-match summary line is covered by the exact evidence above)
     $alerts = @($script:TimelineLog |
-                Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' } |
+                Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
                 Sort-Object Time)
     $nCrit = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $nWarn = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
 
-    # 2. Scan continuity - shown only when tampered
+    # 3. Scan continuity - shown only when tampered
     if ($Integrity.Suspicious) {
-        Write-Section '2. SCAN CONTINUITY'
+        Write-Section '3. SCAN CONTINUITY'
         Write-Badge 'CRITICAL' 'TAMPERED - Process Suspension / Tampering Detected' $Integrity.Reasons
     }
 
-    # 3. Chronological alerts - shown only when there are any
+    # 4. Chronological alerts - shown only when there are any
     if ($alerts.Count -gt 0) {
-        Write-Section '3. CHRONOLOGICAL ALERTS'
+        Write-Section '4. CHRONOLOGICAL ALERTS (DURING / AFTER THE MATCH)'
         foreach ($e in $alerts) { Write-TimelineLine $e }
     }
 
     # Overall verdict
     Write-Host ''
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
-    if ($nCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
+    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
         Write-Host '  OVERALL: [CRITICAL - RED]  Review required - see flagged items above.  ' -ForegroundColor White -BackgroundColor Red
-    } elseif ($nWarn -gt 0 -or $score -ge 25 -or $script:HdPlayerInterruptions -gt 0) {
+    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:HdPlayerInterruptions -gt 0) {
         Write-Host '  OVERALL: [WARNING - YELLOW]  Moderator judgment needed.  ' -ForegroundColor Black -BackgroundColor Yellow
     } else {
         Write-Badge 'CLEAN' 'All system & emulator checks passed.'
@@ -930,7 +1012,7 @@ $script:HdState    = if ($script:HdEverSeen) { 'RUNNING' } else { 'NOT RUNNING' 
 $script:MatchStartTime = Get-Date
 $script:LastTick       = Get-Date
 Add-Timeline 'INFO' 'Session' "Match watchdog STARTED automatically (session #$sessionCode, scan every ${WatchdogSeconds}s)"
-$preLevel = if ($score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
+$preLevel = if ($hasCritical -or $score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
 $realFindingCount = @($script:Findings | Where-Object { $_.Level -ne 'INFO' }).Count
 Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status), $realFindingCount finding(s)"
 if ($script:HdEverSeen) { Add-Timeline 'INFO' 'Emulator' "HD-Player.exe already running at match start (PID(s): $($script:HdPids -join ','))" }
