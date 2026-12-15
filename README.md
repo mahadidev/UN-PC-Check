@@ -17,4 +17,4 @@ Don't just take our word for it—click below to have an independent AI read our
 2. Open **Windows PowerShell (64-bit)** as **Administrator**.
 3. Paste and run the following command:
 ```powershell
-irm "[https://raw.githubusercontent.com/mahadidev/bd-community-pc-check/main/FF-AntiCheat.ps1](https://raw.githubusercontent.com/mahadidev/bd-community-pc-check/main/FF-AntiCheat.ps1)" | iex
+irm "https://raw.githubusercontent.com/mahadidev/bd-community-pc-check/main/FF-AntiCheat.ps1" | iex
