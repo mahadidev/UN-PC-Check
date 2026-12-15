@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.4 - OFFLINE / AUTO-START WATCHDOG, ZERO FALSE-ACCUSATION)
+ FF-AntiCheat.ps1  (v3.5 - OFFLINE / AUTO-START WATCHDOG, ZERO FALSE-ACCUSATION)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -19,22 +19,36 @@
          (same SESSION code as pre-match), including the EXACT list of
          any WARNING / CRITICAL findings from the pre-match scan.
 
- v3.4 CHANGES (strict Zero False-Accusation / 90%+ confidence standard,
-               safe for AtlasOS / Ghost Spectre / ReviOS style builds)
+ v3.5 CHANGES (Chams / Wallhack / Location-Hack detection)
+   - NEW: LOADED DLL MODULE INSPECTION on HD-Player.exe, in the pre-match
+     scan AND in every 10-second watchdog cycle. Catches cheats that inject
+     a .dll (or drop a proxy graphics DLL such as opengl32.dll) and then
+     close their external handle, leaving no handle and no overlay window.
+       CRITICAL (+80 pre-match / immediate CRITICAL alert mid-match) when a
+       module loaded inside HD-Player.exe:
+         (A) lives OUTSIDE C:\Windows\, C:\Program Files\BlueStacks*,
+             C:\Program Files\MSI App Player*, C:\Program Files\Common Files\
+             AND has no valid digital signature (or has a known cheat name), OR
+         (B) is a graphics proxy DLL (opengl32 / d3d11 / d3d9 / dxgi / glew32)
+             inside the BlueStacks / MSI folder that is NOT validly signed by
+             Microsoft / BlueStacks / NVIDIA / AMD / Intel.
+   - Signature results are cached (path + size + last-write time), so the
+     watchdog stays fast and a swapped file is re-verified.
+     Validly signed GPU / overlay DLLs (NVIDIA, AMD, Intel, Discord, OBS,
+     Microsoft...) are ignored.
+   - Optional organizer SHA-256 allow-list ($KnownGoodDllHashes) for any
+     legitimate unsigned DLL that shows up on your reference machines.
+
+ v3.4 FEATURES (all kept)
    - PREFETCH: if EnablePrefetcher = 0 (or the SysMain service is
      disabled/stopped) this is shown ONLY as [INFO - CYAN] (0 points) and
-     the empty / fresh-wipe checks are skipped. "Prefetch empty" and
-     "Prefetch fresh wipe" are CRITICAL only when Prefetch is really enabled.
+     the empty / fresh-wipe checks are skipped.
    - USN JOURNAL: creation dates older than 2 hours are ignored (0 points).
-     Flagged only if recreated within the last 2 hours, or if journaling
-     is completely disabled.
-   - NEW: Kernel Test-Signing (TESTSIGNING via SystemStartOptions / bcdedit)
-     -> [CRITICAL - RED] (+60).
-   - NEW: Secure Boot / Legacy BIOS -> [INFO - CYAN] only (0 points).
-   - POST-MATCH REPORT now prints the exact pre-match WARNING / CRITICAL
-     findings (reasons, paths, timestamps) instead of a bare count.
+   - Kernel Test-Signing (TESTSIGNING) -> [CRITICAL - RED] (+60).
+   - Secure Boot / Legacy BIOS -> [INFO - CYAN] only (0 points).
+   - POST-MATCH REPORT prints the exact pre-match WARNING / CRITICAL findings.
 
- STILL DETECTED (unchanged from v3.3)
+ STILL DETECTED
    - AutoHotkey (running pre-match or launched mid-match)
    - Foreign VM_READ / VM_WRITE handles on HD-Player.exe
    - Unsigned click-through topmost overlay windows (ESP panels)
@@ -53,8 +67,10 @@
      (test-signing flag only), Confirm-SecureBootUEFI
    - BlueStacks bluestacks.conf (only root / ADB flags are examined)
    - BlueStacks UserScripts folder: file NAMES only
-   - Running process list, file signatures (for handle owners and
-     overlay windows only), window styles, handle table
+   - Running process list, file signatures (for handle owners, overlay
+     windows and DLLs loaded inside HD-Player.exe), window styles, handle table
+   - Loaded-module list of HD-Player.exe (paths + signatures; a SHA-256 is
+     computed only for a DLL that is being flagged)
    - Installed Store package locations (Get-AppxPackage, paths only)
 
  WHAT IT NEVER TOUCHES:
@@ -123,6 +139,44 @@ $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam
 #       $UnsignedAllowList. See Test-TrustedHandleOwner.
 
 # ---------------------------------------------------------------
+# LOADED-DLL INSPECTION SETTINGS (v3.5)
+# ---------------------------------------------------------------
+# Folders whose modules are NOT inspected at all (the "trusted" zone).
+$DllSystemRoots = @('C:\Windows\', 'C:\Program Files\Common Files\', (($env:SystemRoot).TrimEnd('\') + '\'))
+
+# Folders under C:\Windows\ that a normal user / process can write to. A DLL loaded from here is
+# NOT automatically trusted: it goes through the full signature check like any other location.
+$DllWinRoot = (($env:SystemRoot).TrimEnd('\') + '\')
+$DllWindowsWritableSubdirs = @(
+    'Temp\', 'Tasks\', 'tracing\', 'ServiceProfiles\', 'Registration\CRMLog\',
+    'System32\spool\drivers\color\', 'System32\Tasks\', 'SysWOW64\Tasks\',
+    'debug\WIA\', 'System32\FxsTmp\', 'System32\com\dmp\'
+) | ForEach-Object { $DllWinRoot + $_ }
+
+# Emulator install folders (PREFIX match, so BlueStacks_nxt / BlueStacks_msi2 / MSI App Player ... all count).
+# Modules in here are only vetted against the graphics-proxy rule (B).
+$DllEmulatorPrefixes = @('C:\Program Files\BlueStacks', 'C:\Program Files\MSI App Player')
+
+# If BlueStacks / MSI App Player is installed elsewhere (e.g. D:\BlueStacks_nxt), the folder that holds a
+# validly BlueStacks/MSI-signed HD-Player.exe is treated as an emulator folder automatically.
+$TrustSignedInstallDir = $true
+$EmulatorSignerRegex   = '(?i)(BlueStack|MICRO-STAR|\bMSI\b)'
+
+# Graphics proxy DLL names (rule B). A proxy that is not signed by a trusted GPU / OS / emulator vendor is critical.
+$GraphicsProxyRegex  = '(?i)^(opengl32|d3d11|d3d9|dxgi|glew32)\.dll$'
+$GraphicsSignerRegex = '(?i)(Microsoft|BlueStack|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b)'
+
+# Known hook / cheat DLL file names (kept deliberately narrow to avoid false accusations).
+# Only applied to DLLs loaded from OUTSIDE the trusted folders.
+$KnownCheatDllRegex = '(?i)(cheat|chams|wall[-_ ]?hack|aim[-_ ]?bot|injector|inject[-_]?dll)'
+
+# SHA-256 allow-list: organizers can list DLLs they have verified as legitimate (for example a stock
+# unsigned glew32.dll shipped with your BlueStacks build). The alert block prints the SHA-256 of every flagged DLL.
+$KnownGoodDllHashes = @(
+    # 'PASTE-SHA256-HERE'
+)
+
+# ---------------------------------------------------------------
 # SCORING WEIGHTS
 # ---------------------------------------------------------------
 $W = @{
@@ -137,6 +191,7 @@ $W = @{
     BsRoot            = 60
     BsAdb             = 35
     VmHandle          = 70
+    InjectedDll       = 80   # v3.5: injected / proxy DLL inside HD-Player.exe
     AutoHotkey        = 25
     MacroJson         = 25
     OverlayUnsigned   = 25
@@ -351,6 +406,11 @@ $script:HdState               = 'WAITING'
 $script:LastTick              = Get-Date
 $script:PreMatchTime          = $null
 $script:PreMatchFlagged       = @()
+
+# Loaded-DLL inspection state (v3.5)
+$script:DllSigCache   = @{}     # key: path|size|lastWriteTicks -> signature info (verified once, then reused)
+$script:DllEnumState  = 'NONE'  # NONE (emulator not running) | OK | FAILED (module list unreadable)
+$script:DllFailStreak = 0
 
 # Windows Store (UWP) package state - loaded lazily on first WindowsApps path
 $script:WindowsAppsRoot = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
@@ -576,6 +636,148 @@ function Get-OverlaySuspects {
     return $out
 }
 
+# ---------------------------------------------------------------
+# LOADED-DLL INSPECTION (v3.5)  - Chams / Wallhack / Location-Hack panels
+# Cheats of this kind inject a DLL into HD-Player.exe (or drop a proxy graphics DLL),
+# then close their external handle. The module stays loaded, so the module list shows it.
+# ---------------------------------------------------------------
+
+# Signature check with a cache keyed by path + size + last-write time:
+# every distinct file is verified only once, and a file that is swapped is re-verified.
+function Get-DllSignature([string]$Path) {
+    $fi = $null
+    try { $fi = New-Object System.IO.FileInfo($Path) } catch { }
+    if (-not $fi -or -not $fi.Exists) {
+        return [pscustomobject]@{ Exists = $false; Valid = $false; Status = 'FileNotFound'; Signer = ''; Hash = $null }
+    }
+    $key = '{0}|{1}|{2}' -f $Path.ToLowerInvariant(), $fi.Length, $fi.LastWriteTimeUtc.Ticks
+    if ($script:DllSigCache.ContainsKey($key)) { return $script:DllSigCache[$key] }
+
+    $status = 'UnknownError'; $signer = ''
+    if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
+        $status = 'Valid'; $signer = 'Windows Store package'
+    } else {
+        try {
+            $sg = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+            $status = [string]$sg.Status
+            if ($sg.SignerCertificate) { $signer = [string]$sg.SignerCertificate.Subject }
+        } catch { }
+    }
+    $info = [pscustomobject]@{ Exists = $true; Valid = ($status -eq 'Valid'); Status = $status; Signer = $signer; Hash = $null }
+    $script:DllSigCache[$key] = $info
+    return $info
+}
+
+# SHA-256 of a flagged DLL (computed once, stored in the cached signature record).
+function Get-DllHash([string]$Path, $Sig) {
+    if ($Sig.Hash) { return $Sig.Hash }
+    $h = 'UNREADABLE'
+    try { $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+    $Sig.Hash = $h
+    return $h
+}
+
+# If HD-Player.exe is validly signed by BlueStacks / MSI, the folder it runs from is an emulator folder
+# (covers installs on D:\ etc.). Returns the folder with a trailing backslash, or $null.
+function Get-EmulatorDir([string]$ExePath) {
+    if (-not $TrustSignedInstallDir -or -not $ExePath) { return $null }
+    $sig = Get-DllSignature $ExePath
+    if ($sig.Valid -and ($sig.Signer -match $EmulatorSignerRegex)) {
+        return ((Split-Path -Parent $ExePath).TrimEnd('\') + '\')
+    }
+    return $null
+}
+
+# Zone of a loaded module:
+#   System   = trusted folder (C:\Windows\, Common Files)  -> not inspected (fast path, no disk access)
+#   Emulator = BlueStacks / MSI folder                     -> only graphics proxy DLLs are vetted (rule B)
+#   Other    = anywhere else (Desktop, Downloads, Temp, AppData, D:\ ...) -> signature required (rule A)
+# World-writable sub-folders of C:\Windows (Temp, Tasks ...) are NOT trusted and count as 'Other'.
+function Get-DllZone([string]$Path, [string]$HdDir) {
+    foreach ($w in $DllWindowsWritableSubdirs) {
+        if ($Path.StartsWith($w, [StringComparison]::OrdinalIgnoreCase)) { return 'Other' }
+    }
+    foreach ($r in $DllSystemRoots) {
+        if ($Path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { return 'System' }
+    }
+    foreach ($p in $DllEmulatorPrefixes) {
+        if ($Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) -and $Path.IndexOf([char]'\', $p.Length) -ge 0) { return 'Emulator' }
+    }
+    if ($HdDir -and $Path.StartsWith($HdDir, [StringComparison]::OrdinalIgnoreCase)) { return 'Emulator' }
+    return 'Other'
+}
+
+# Inspects every module loaded inside every HD-Player.exe instance.
+# Sets $script:DllEnumState (NONE / OK / FAILED) for the callers.
+function Get-DllSuspects {
+    $out = @()
+    $anyRunning = $false; $anyFail = $false
+
+    foreach ($hd in @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
+        $anyRunning = $true
+        $mods = $null
+        try { $mods = @($hd.Modules) } catch { $anyFail = $true; continue }
+        if (-not $mods -or $mods.Count -eq 0) { $anyFail = $true; continue }
+
+        $exePath = $null; try { $exePath = $hd.MainModule.FileName } catch { }
+        $hdDir = Get-EmulatorDir $exePath
+
+        foreach ($m in $mods) {
+            $path = $null; try { $path = $m.FileName } catch { continue }
+            if (-not $path) { continue }
+            if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
+            if ($exePath -and ($path -ieq $exePath)) { continue }      # the emulator's own executable
+
+            $zone = Get-DllZone $path $hdDir
+            if ($zone -eq 'System') { continue }                       # fast path: trusted folders are never touched
+
+            $dllName = [System.IO.Path]::GetFileName($path)
+            $isProxy = ($dllName -match $GraphicsProxyRegex)
+            $reason  = $null
+            $sig     = $null
+
+            if ($zone -eq 'Emulator') {
+                # Rule B: graphics proxy DLL inside the BlueStacks / MSI folder must be signed by a trusted vendor.
+                if (-not $isProxy) { continue }
+                $sig = Get-DllSignature $path
+                if (-not ($sig.Valid -and ($sig.Signer -match $GraphicsSignerRegex))) {
+                    $reason = "Graphics proxy DLL '$dllName' inside the emulator folder is NOT signed by Microsoft/BlueStacks/NVIDIA/AMD/Intel (signature: $($sig.Status))"
+                }
+            } else {
+                # Rule A: module loaded from outside the trusted folders.
+                $sig = Get-DllSignature $path
+                if ($dllName -match $KnownCheatDllRegex) {
+                    $reason = "Known hook/cheat DLL name '$dllName' loaded from outside the trusted folders (signature: $($sig.Status))"
+                } elseif ($sig.Status -eq 'FileNotFound') {
+                    $reason = "Module '$dllName' loaded from outside the trusted folders but its file is missing on disk (cannot verify signature)"
+                } elseif (-not $sig.Valid) {
+                    $kind = if ($isProxy) { 'Graphics proxy DLL' } else { 'DLL' }
+                    $reason = "Unsigned $kind '$dllName' loaded from outside the trusted folders (signature: $($sig.Status))"
+                }
+            }
+
+            if (-not $reason) { continue }                              # validly signed GPU/overlay/OS DLLs end here
+
+            $hash = Get-DllHash $path $sig
+            if ($KnownGoodDllHashes -contains $hash) { continue }       # organizer-verified legitimate file
+
+            $signerShort = if ($sig.Signer) { $sig.Signer.Substring(0, [Math]::Min(80, $sig.Signer.Length)) } else { 'none' }
+            $out += [pscustomobject]@{
+                Key    = "dll:$($path.ToLowerInvariant()):$($hd.Id)"
+                Name   = "$dllName [DLL inside HD-Player.exe]"
+                ProcId = $hd.Id
+                Path   = $path
+                Reason = $reason
+                Hash   = $hash
+                Detail = "Zone=$zone | signature=$($sig.Status) | signer=$signerShort"
+            }
+        }
+    }
+
+    $script:DllEnumState = if (-not $anyRunning) { 'NONE' } elseif ($anyFail) { 'FAILED' } else { 'OK' }
+    return $out
+}
+
 # Executables run in the lookback window from Temp/Downloads/AppData that no longer exist (BAM).
 function Get-DeletedExes {
     $result = @()
@@ -745,15 +947,24 @@ foreach ($dir in $bsDirs) {
     }
 }
 
-Write-Host "[*] Checking emulator memory access, macros and overlays..." -ForegroundColor Cyan
+Write-Host "[*] Checking emulator memory access, loaded DLLs, macros and overlays..." -ForegroundColor Cyan
 $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
 
 # Foreign memory handles on HD-Player.exe (validly signed Discord/OBS/NVIDIA/ShareX/Bandicam are ignored)
 if (-not (Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
-    Add-Finding 'MemoryHandle' 'HD-Player.exe is not running yet - handle check will run in the live watchdog once the emulator opens' 0 -Level 'INFO'
+    Add-Finding 'MemoryHandle' 'HD-Player.exe is not running yet - handle and loaded-DLL checks will run in the live watchdog once the emulator opens' 0 -Level 'INFO'
 }
 $preHandles = @(Get-HandleSuspects)
 foreach ($s in $preHandles) { Add-Finding 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle }
+
+# Injected / proxy DLLs inside HD-Player.exe (v3.5): Chams / Wallhack / Location-Hack panels
+$preDll = @(Get-DllSuspects)
+if ($preDll.Count -gt 0) {
+    $dllItems = @($preDll | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path) | SHA-256 $($_.Hash)" })
+    Add-Finding 'DllInjection' "Suspicious module(s) loaded inside HD-Player.exe: $($preDll.Count)" $W.InjectedDll $dllItems -Level 'CRITICAL'
+} elseif ($script:DllEnumState -eq 'FAILED') {
+    Add-Finding 'DllInjection' 'HD-Player.exe loaded-module list could not be read (emulator may still be starting) - the live watchdog keeps retrying (0 points)' 0 -Level 'INFO'
+}
 
 $ahk = @($procs | Where-Object { $_.ProcessName -like 'AutoHotkey*' })
 if ($ahk.Count -gt 0) { Add-Finding 'Macro' "AutoHotkey running ($($ahk.Count) instance(s))" $W.AutoHotkey }
@@ -784,6 +995,7 @@ $checks = [ordered]@{
     BlueStacks   = 'BlueStacks root / ADB flags'
     Macro        = 'Macros (AutoHotkey / BlueStacks scripts)'
     MemoryHandle = 'Memory handles on HD-Player.exe'
+    DllInjection = 'Injected / proxy DLLs inside HD-Player.exe'
     Overlay      = 'Click-through overlay windows'
 }
 
@@ -868,7 +1080,24 @@ function Invoke-WatchdogScan {
         Invoke-CheatAlert $s 'Memory access to HD-Player.exe detected mid-match' 'MemoryHandle'
     }
 
-    # 4. New click-through topmost overlays
+    # 4. Injected / proxy DLL modules inside HD-Player.exe (v3.5)
+    #    Trusted-folder modules are skipped without touching the disk and signatures are cached,
+    #    so this check costs almost nothing per cycle.
+    foreach ($s in @(Get-DllSuspects)) {
+        if ($alerted.ContainsKey($s.Key)) { continue }
+        $alerted[$s.Key] = $true
+        Invoke-CheatAlert $s "Injected / proxy DLL inside HD-Player.exe detected mid-match: $($s.Reason)" 'DllInjection'
+    }
+    if ($script:DllEnumState -eq 'FAILED') {
+        $script:DllFailStreak++
+        if ($script:DllFailStreak -eq 3) {
+            Add-Timeline 'WARNING' 'DllInjection' 'HD-Player.exe module list was unreadable for 3 consecutive scans - DLL check temporarily blind (retrying every cycle)'
+        }
+    } elseif ($script:DllEnumState -eq 'OK') {
+        $script:DllFailStreak = 0
+    }
+
+    # 5. New click-through topmost overlays
     foreach ($s in @(Get-OverlaySuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
@@ -1002,7 +1231,7 @@ function Show-PostMatchReport($Integrity) {
 
 # Suspects already shown in the pre-match scan are not re-alerted every cycle.
 $alerted = @{}
-foreach ($s in ($preHandles + $preOverlays)) { $alerted[$s.Key] = $true }
+foreach ($s in ($preHandles + $preOverlays + $preDll)) { $alerted[$s.Key] = $true }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
 
 $script:HdPids     = @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
