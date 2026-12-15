@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.0 - OFFLINE / SCREEN-SHARE + POST-MATCH AUDIT)
+ FF-AntiCheat.ps1  (v3.1 - OFFLINE / AUTO-START WATCHDOG + POST-MATCH AUDIT)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -8,12 +8,15 @@
  locally for live moderator review.
 
  FLOW
-   1. Pre-match scan   -> shown on screen share, moderator reviews it.
-   2. Press ENTER      -> match watchdog starts (MatchStartTime).
+   1. Pre-match scan   -> result is printed on screen (moderators read it
+                          on the screen share).
+   2. Watchdog starts AUTOMATICALLY right below the pre-match result
+      (no ENTER needed). MatchStartTime is set at that moment.
    3. Minimize this window and play. The watchdog keeps scanning and
       records everything in an in-memory timeline.
    4. After the match: restore this window, press 'Q'.
-      -> POST-MATCH AUDIT REPORT is displayed for moderators.
+      -> POST-MATCH AUDIT REPORT is displayed for moderators
+         (pre-match score + findings, mid-match timeline, same SESSION code).
 
  WHAT THIS SCRIPT READS (and nothing else):
    - Windows Event Log: only IDs 1102 / 104 (log-cleared markers)
@@ -26,7 +29,7 @@
 
  WHAT IT NEVER TOUCHES:
    - Documents, browser data, passwords, photos, chats, personal files
-   - Nothing is installed. Nothing is written to disk.
+   - Nothing is installed. No script output is written to disk.
    - No HTTP requests, no webhooks, no network code of any kind.
 
  MODERATOR TIP: Note the SESSION code shown during the pre-match scan.
@@ -652,12 +655,6 @@ if     ($score -le 24) { $status = 'CLEAN';               $level = 'CLEAN';    $
 elseif ($score -le 59) { $status = 'WARNING';             $level = 'WARNING';  $bg = 'Yellow'; $fg = 'Black' }
 else                   { $status = 'FLAGGED / HIGH RISK'; $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
 
-Show-Header 'PRE-MATCH SCAN RESULT'
-
-Write-Host ("  RISK SCORE : {0} / 100   " -f $score) -NoNewline -ForegroundColor White
-Write-Host "  $status  " -ForegroundColor $fg -BackgroundColor $bg
-Write-Host ''
-
 $checks = [ordered]@{
     EventLog        = 'Event log wipe (Event 1102 / 104)'
     Prefetch        = 'Prefetch integrity'
@@ -669,22 +666,34 @@ $checks = [ordered]@{
     MemoryHandle    = 'Memory handles on HD-Player.exe'
     Overlay         = 'Click-through overlay windows'
 }
-foreach ($key in $checks.Keys) {
-    $hits = @($script:Findings | Where-Object { $_.Category -eq $key })
-    if ($hits.Count -eq 0) {
-        Write-Badge 'CLEAN' $checks[$key]
-    } else {
-        foreach ($f in $hits) {
-            $lvl = Get-Level $f.Points
-            Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
+
+# Prints every check as a CLEAN / WARNING / CRITICAL badge (used pre-match AND in the final report).
+function Write-FindingsList {
+    foreach ($key in $checks.Keys) {
+        $hits = @($script:Findings | Where-Object { $_.Category -eq $key })
+        if ($hits.Count -eq 0) {
+            Write-Badge 'CLEAN' $checks[$key]
+        } else {
+            foreach ($f in $hits) {
+                $lvl = Get-Level $f.Points
+                Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
+            }
         }
     }
 }
+
+Show-Header 'PRE-MATCH SCAN RESULT'
+
+Write-Host ("  RISK SCORE : {0} / 100   " -f $score) -NoNewline -ForegroundColor White
+Write-Host "  $status  " -ForegroundColor $fg -BackgroundColor $bg
+Write-Host ''
+
+Write-FindingsList
 Write-Host ''
 Write-Host ('=' * 80) -ForegroundColor Cyan
 
 # ---------------------------------------------------------------
-# 8. LIVE WATCHDOG (runs minimized during the match)
+# 8. LIVE WATCHDOG FUNCTIONS (watchdog runs minimized during the match)
 # ---------------------------------------------------------------
 function Invoke-WatchdogScan {
     $script:TotalWatchdogScans++
@@ -821,10 +830,16 @@ function Show-PostMatchReport([string]$EndedBy, $Integrity) {
     Write-Host ("  Match end time        : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Total active duration : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
     Write-Host ("  Ended by              : $EndedBy") -ForegroundColor White
-    Write-Host ("  Pre-match risk score  : $score / 100  ($status)") -ForegroundColor White
 
-    # 2. Scan continuity
-    Write-Section '2. SCAN CONTINUITY'
+    # 2. Pre-match score + findings
+    Write-Section '2. PRE-MATCH SCAN (score + findings)'
+    Write-Host ("  RISK SCORE : {0} / 100   " -f $score) -NoNewline -ForegroundColor White
+    Write-Host "  $status  " -ForegroundColor $fg -BackgroundColor $bg
+    Write-Host ''
+    Write-FindingsList
+
+    # 3. Scan continuity
+    Write-Section '3. SCAN CONTINUITY'
     Write-Host ("  Scan interval         : every $WatchdogSeconds seconds") -ForegroundColor White
     Write-Host ("  Expected scans        : $($Integrity.Expected)") -ForegroundColor White
     Write-Host ("  Completed scans       : $($Integrity.Completed)") -ForegroundColor White
@@ -838,15 +853,15 @@ function Show-PostMatchReport([string]$EndedBy, $Integrity) {
         Write-Badge 'CLEAN' 'Scan continuity OK - watchdog ran for the whole match.'
     }
 
-    # 3. Emulator
-    Write-Section '3. EMULATOR (HD-Player.exe)'
+    # 4. Emulator
+    Write-Section '4. EMULATOR (HD-Player.exe)'
     Write-Host ("  Interruptions         : $($script:HdPlayerInterruptions)") -ForegroundColor White
     if ($script:HdPlayerInterruptions -gt 0) { Write-Badge 'WARNING' "BlueStacks closed or restarted $($script:HdPlayerInterruptions) time(s) during the match." }
     elseif (-not $script:HdEverSeen)         { Write-Badge 'WARNING' 'HD-Player.exe was never seen running during the match.' }
     else                                     { Write-Badge 'CLEAN' 'BlueStacks ran without interruption.' }
 
-    # 4. Timeline
-    Write-Section '4. FULL CHRONOLOGICAL TIMELINE'
+    # 5. Timeline
+    Write-Section '5. FULL CHRONOLOGICAL TIMELINE (mid-match)'
     $ordered = @($script:TimelineLog | Sort-Object Time)
     foreach ($e in $ordered) { Write-TimelineLine $e }
 
@@ -855,7 +870,7 @@ function Show-PostMatchReport([string]$EndedBy, $Integrity) {
     Write-Host ''
     Write-Host (" Events: {0} total | {1} critical | {2} warning" -f $ordered.Count, $nCrit, $nWarn) -ForegroundColor White
 
-    # 5. Verdict
+    # 6. Verdict
     Write-Host ''
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     if ($nCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
@@ -870,11 +885,10 @@ function Show-PostMatchReport([string]$EndedBy, $Integrity) {
 }
 
 # ---------------------------------------------------------------
-# 9. START THE MATCH WATCHDOG
+# 9. START THE MATCH WATCHDOG AUTOMATICALLY (no ENTER required)
+#    The pre-match result above stays on screen; the watchdog banner and
+#    the ticking [WATCHDOG ACTIVE] line are printed directly below it.
 # ---------------------------------------------------------------
-Write-Host ''
-Write-Host " Moderators: review the pre-match result above and note SESSION #$sessionCode." -ForegroundColor Yellow
-[void](Read-Host " When ready, player presses ENTER to START match monitoring")
 
 # Baseline: everything already running is "known"
 $known = @{}
@@ -891,19 +905,21 @@ $script:HdState    = if ($script:HdEverSeen) { 'RUNNING' } else { 'NOT RUNNING' 
 
 $script:MatchStartTime = Get-Date
 $script:LastTick       = Get-Date
-Add-Timeline 'INFO' 'Session' "Match watchdog STARTED (session #$sessionCode, scan every ${WatchdogSeconds}s)"
+Add-Timeline 'INFO' 'Session' "Match watchdog STARTED automatically (session #$sessionCode, scan every ${WatchdogSeconds}s)"
 $preLevel = if ($score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
 Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status), $($script:Findings.Count) finding(s)"
 if ($script:HdEverSeen) { Add-Timeline 'INFO' 'Emulator' "HD-Player.exe already running at match start (PID(s): $($script:HdPids -join ','))" }
 else                    { Add-Timeline 'WARNING' 'Emulator' 'HD-Player.exe was NOT running at match start' }
 
-Clear-Host
+# NOTE: no Clear-Host here - the pre-match summary must remain visible for the screen share.
 Write-Host ''
-Write-Host " MATCH MONITORING STARTED at $(Get-Now)   |   SESSION #$sessionCode" -ForegroundColor Black -BackgroundColor Green
+Write-Host " MATCH MONITORING STARTED AUTOMATICALLY at $(Get-Now)   |   SESSION #$sessionCode " -ForegroundColor Black -BackgroundColor Green
 Write-Host ''
-Write-Host " 1. MINIMIZE this window now and start your match in BlueStacks." -ForegroundColor Green
-Write-Host " 2. Do NOT close this window. Closing it ends the audit and the session code changes." -ForegroundColor Yellow
-Write-Host " 3. After the match: RESTORE this window and press 'Q' to show the audit report.`n" -ForegroundColor Green
+Write-Host " 1. Moderators: read the PRE-MATCH SCAN RESULT above (scroll up if needed)." -ForegroundColor Yellow
+Write-Host " 2. Player: MINIMIZE this window now and start your match in BlueStacks." -ForegroundColor Green
+Write-Host " 3. Do NOT close this window. Closing it ends the audit and the session code changes." -ForegroundColor Yellow
+Write-Host " 4. After the match: RESTORE this window and press 'Q' to show the audit report." -ForegroundColor Green
+Write-Host ''
 
 $endedNormally = $false
 $nextScan = (Get-Date).AddSeconds($WatchdogSeconds)
