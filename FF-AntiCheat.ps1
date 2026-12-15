@@ -610,8 +610,8 @@ function Get-DeletedExes {
 # ---------------------------------------------------------------
 # 4. PLAYER IDENTIFICATION + SESSION CODE
 # ---------------------------------------------------------------
-do { $ign  = (Read-Host "Enter your In-Game Name (IGN)").Trim() } while (-not $ign)
-do { $team = (Read-Host "Enter your Team Name").Trim() }        while (-not $team)
+# do { $ign  = (Read-Host "Enter your In-Game Name (IGN)").Trim() } while (-not $ign)
+# do { $team = (Read-Host "Enter your Team Name").Trim() }        while (-not $team)
 
 $sessionCode = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 10000)
 
