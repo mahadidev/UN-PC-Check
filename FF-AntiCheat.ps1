@@ -72,7 +72,7 @@ $StallThresholdSec   = 30     # A gap longer than this between loop ticks = froz
 $LogAllNewProcesses  = $false
 
 # Unsigned files under these path prefixes are tolerated (e.g. a tournament tool, portable ShareX).
-$UnsignedAllowList = @()
+$UnsignedAllowList = @('C:\Program Files\BlueStacks', 'C:\Program Files\BlueStacks_nxt', 'C:\Program Files\BlueStacks_msi2', 'C:\Program Files\MSI App Player')
 
 # Windows Store / UWP apps (C:\Program Files\WindowsApps\...) are signed at the PACKAGE level
 # (AppxSignature), not per file, so Get-AuthenticodeSignature reports them as NotSigned.
@@ -484,7 +484,7 @@ function Write-AlertBlock([string[]]$Rows) {
 
 function Invoke-AlertBeep {
     for ($n = 0; $n -lt 3; $n++) {
-        try { [console]::beep(1000, 500) } catch { }
+        # try { [console]::beep(1000, 500) } catch { }
     }
 }
 
@@ -802,7 +802,7 @@ function Invoke-WatchdogScan {
         Add-Timeline 'WARNING' 'Emulator' "$what (interruption #$($script:HdPlayerInterruptions), PID(s) gone: $($gone -join ','))"
         Write-Host ''
         Write-Badge 'WARNING' "$what at $(Get-Now)"
-        try { [console]::beep(700, 300) } catch { }
+        # try { [console]::beep(700, 300) } catch { }
     }
     if ($new.Count -gt 0) {
         if ($script:HdEverSeen) { Add-Timeline 'WARNING' 'Emulator' "HD-Player.exe started again (PID(s): $($new -join ','))" }
