@@ -1,6 +1,6 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.5 - OFFLINE / AUTO-START WATCHDOG, ZERO FALSE-ACCUSATION)
+ FF-AntiCheat.ps1  (v3.6 - OFFLINE / AUTO-START WATCHDOG)
  For: BlueStacks / MSI App Player Free Fire tournaments
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -19,64 +19,55 @@
          (same SESSION code as pre-match), including the EXACT list of
          any WARNING / CRITICAL findings from the pre-match scan.
 
- v3.5 CHANGES (Chams / Wallhack / Location-Hack detection)
-   - NEW: LOADED DLL MODULE INSPECTION on HD-Player.exe, in the pre-match
-     scan AND in every 10-second watchdog cycle. Catches cheats that inject
-     a .dll (or drop a proxy graphics DLL such as opengl32.dll) and then
-     close their external handle, leaving no handle and no overlay window.
-       CRITICAL (+80 pre-match / immediate CRITICAL alert mid-match) when a
-       module loaded inside HD-Player.exe:
-         (A) lives OUTSIDE C:\Windows\, C:\Program Files\BlueStacks*,
-             C:\Program Files\MSI App Player*, C:\Program Files\Common Files\
-             AND has no valid digital signature (or has a known cheat name), OR
-         (B) is a graphics proxy DLL (opengl32 / d3d11 / d3d9 / dxgi / glew32)
-             inside the BlueStacks / MSI folder that is NOT validly signed by
-             Microsoft / BlueStacks / NVIDIA / AMD / Intel.
-   - Signature results are cached (path + size + last-write time), so the
-     watchdog stays fast and a swapped file is re-verified.
-     Validly signed GPU / overlay DLLs (NVIDIA, AMD, Intel, Discord, OBS,
-     Microsoft...) are ignored.
-   - Optional organizer SHA-256 allow-list ($KnownGoodDllHashes) for any
-     legitimate unsigned DLL that shows up on your reference machines.
+ v3.6 CHANGES (Windows Defender exclusions + threat history, pre-match)
+   - Defender path / process EXCLUSIONS pointing to user folders, .exe
+     files or tool folders -> [WARNING - YELLOW] (+25), exact path shown.
+   - Defender THREAT DETECTIONS from the last 48 hours ->
+     [WARNING - YELLOW] (+25) with threat name, time and resource path.
+   - If Defender data cannot be read, an [INFO] line says NOT VERIFIED.
+   - Clearing Event Logs does not by itself remove these, but they are
+     NOT tamper-proof. An empty result is not proof of a clean PC.
+
+ v3.5 FEATURES (all kept)
+   - LOADED DLL MODULE INSPECTION on HD-Player.exe (pre-match and every
+     watchdog cycle) for injected and graphics-proxy DLLs.
+   - Cached signature results; optional SHA-256 allow-list.
 
  v3.4 FEATURES (all kept)
-   - PREFETCH: if EnablePrefetcher = 0 (or the SysMain service is
-     disabled/stopped) this is shown ONLY as [INFO - CYAN] (0 points) and
-     the empty / fresh-wipe checks are skipped.
-   - USN JOURNAL: creation dates older than 2 hours are ignored (0 points).
-   - Kernel Test-Signing (TESTSIGNING) -> [CRITICAL - RED] (+60).
-   - Secure Boot / Legacy BIOS -> [INFO - CYAN] only (0 points).
-   - POST-MATCH REPORT prints the exact pre-match WARNING / CRITICAL findings.
+   - PREFETCH disabled -> [INFO] only, wipe checks skipped.
+   - USN JOURNAL: creation dates older than 2 hours are ignored.
+   - Kernel Test-Signing -> [CRITICAL - RED] (+60).
+   - Secure Boot / Legacy BIOS -> [INFO] only (0 points).
+   - POST-MATCH REPORT prints the exact pre-match findings.
 
  STILL DETECTED
    - AutoHotkey (running pre-match or launched mid-match)
    - Foreign VM_READ / VM_WRITE handles on HD-Player.exe
-   - Unsigned click-through topmost overlay windows (ESP panels)
+   - Unsigned click-through topmost overlay windows
    - BlueStacks root / ADB flags and UserScripts macros
-   - Anti-forensics: Event log clears (1102 / 104), Prefetch wipe,
-     self-deleted executables (BAM), USN journal reset
+   - Event log clears, Prefetch wipe, self-deleted executables, USN reset
    - Scan Continuity (watchdog suspended / frozen / scans missing)
 
  WHAT THIS SCRIPT READS (and nothing else):
-   - Windows Event Log: only IDs 1102 / 104 (log-cleared markers)
-   - C:\Windows\Prefetch: file names/dates only (never contents)
+   - Windows Event Log: only IDs 1102 / 104
+   - C:\Windows\Prefetch: file names/dates only
    - Prefetch registry setting + SysMain service state
    - BAM registry key: paths + timestamps of recently run .exe files
    - fsutil USN journal metadata
-   - Boot options: SystemStartOptions registry value, bcdedit {current}
-     (test-signing flag only), Confirm-SecureBootUEFI
+   - Boot options (test-signing flag), Confirm-SecureBootUEFI
+   - Windows Defender exclusion lists (paths, processes) and detection
+     history (threat name, time, affected resource)
    - BlueStacks bluestacks.conf (only root / ADB flags are examined)
    - BlueStacks UserScripts folder: file NAMES only
-   - Running process list, file signatures (for handle owners, overlay
-     windows and DLLs loaded inside HD-Player.exe), window styles, handle table
-   - Loaded-module list of HD-Player.exe (paths + signatures; a SHA-256 is
-     computed only for a DLL that is being flagged)
-   - Installed Store package locations (Get-AppxPackage, paths only)
+   - Running process list, file signatures, window styles, handle table
+   - Loaded-module list of HD-Player.exe
+   - Installed Store package locations (paths only)
 
  WHAT IT NEVER TOUCHES:
-   - Documents, browser data, passwords, photos, chats, personal files
+   - Document contents, browser data, passwords, photos, chats
    - Nothing is installed. No script output is written to disk.
    - No HTTP requests, no webhooks, no network code of any kind.
+   - Defender settings are only read, never changed.
 
  MODERATOR TIP: Note the SESSION code shown during the pre-match scan.
  The POST-MATCH report must show the SAME code. A different code means
@@ -92,6 +83,7 @@ $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this (only checked when Prefetch is enabled)
 $UsnRecentHrs        = 2      # USN journal is flagged only if (re)created within this many hours
 $MaskUserNames       = $true  # Show C:\Users\<user>\... instead of the real Windows user name
+$DefenderLookbackHrs = 48     # How far back to report Defender detections
 
 # Scan Integrity Check
 $ScanTolerance       = 0.80   # Completed scans must be >= 80% of expected scans
@@ -100,13 +92,7 @@ $StallThresholdSec   = 30     # A gap longer than this between loop ticks = froz
 # Unsigned files under these path prefixes are tolerated by the overlay / handle-owner checks.
 $UnsignedAllowList = @('C:\Program Files\BlueStacks', 'C:\Program Files\BlueStacks_nxt', 'C:\Program Files\BlueStacks_msi2', 'C:\Program Files\MSI App Player')
 
-# Windows Store / UWP apps (C:\Program Files\WindowsApps\...) are signed at the PACKAGE level
-# (AppxSignature), not per file, so Get-AuthenticodeSignature reports them as NotSigned.
-#   $TrustWindowsApps             : $true = treat executables under WindowsApps as signed.
-#   $WindowsAppsRequireRegistered : $true = the executable must ALSO sit inside the install folder
-#                                   of a package registered with Windows (Get-AppxPackage). This stops
-#                                   a loose .exe dropped into WindowsApps from being trusted.
-#                                   If the package list cannot be read, the folder prefix alone is used.
+# Windows Store / UWP apps are signed at the PACKAGE level, not per file.
 $TrustWindowsApps             = $true
 $WindowsAppsRequireRegistered = $true
 
@@ -119,33 +105,35 @@ $BamIgnorePatterns = @(
     'VC_redist\.(x86|x64)\.exe',
     # WiX Burn standard bootstrapper application
     'wixstdba\.exe',
-    # Python installers (python-3.12.1.exe / python-3.12.1-amd64.exe)
+    # Python installers
     'python-\d+\.\d+\.\d+(-amd64)?\.exe',
     # MSI Center (self-updating Store app / extractor)
     'MSI Center\.exe',
     'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL', 'AppData\\Local\\Discord\\app-',
-    # WiX / Burn temp extractor folders: \{GUID}\.cr\  \{GUID}\.be\  \{GUID}\.ba\
+    # WiX / Burn temp extractor folders
     '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
 )
 $BamIgnoreRegex = '(?i)(' + ($BamIgnorePatterns -join '|') + ')'
 
+# Defender exclusion rules
+# Platform folders are ignored ONLY in standard locations (drive root, Program Files, ProgramData),
+# so a folder merely named "Steam" on the Desktop is still reported.
+$DefenderPlatformRegex   = '(?i)^[A-Z]:\\((Program Files( \(x86\))?|ProgramData)\\)?(BlueStacks[^\\]*|MSI App Player|Steam|SteamLibrary|Epic Games|Riot Games)(\\|$)'
+$DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|$)'
+$DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spoof|panel)'
+
 # Processes allowed to hold memory handles to HD-Player.exe.
-#  - System / emulator helpers:
 $TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*)$'
-#  - Screen-share / recording / overlay software (Discord, OBS, NVIDIA, ShareX, Bandicam):
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam)$'
-# NOTE: a name match alone is NOT enough (a cheat can be renamed 'obs64.exe').
-#       The name is honored only if the file is validly signed or is listed in
-#       $UnsignedAllowList. See Test-TrustedHandleOwner.
+# NOTE: a name match alone is NOT enough. See Test-TrustedHandleOwner.
 
 # ---------------------------------------------------------------
-# LOADED-DLL INSPECTION SETTINGS (v3.5)
+# LOADED-DLL INSPECTION SETTINGS
 # ---------------------------------------------------------------
 # Folders whose modules are NOT inspected at all (the "trusted" zone).
 $DllSystemRoots = @('C:\Windows\', 'C:\Program Files\Common Files\', (($env:SystemRoot).TrimEnd('\') + '\'))
 
-# Folders under C:\Windows\ that a normal user / process can write to. A DLL loaded from here is
-# NOT automatically trusted: it goes through the full signature check like any other location.
+# Folders under C:\Windows\ that a normal user / process can write to.
 $DllWinRoot = (($env:SystemRoot).TrimEnd('\') + '\')
 $DllWindowsWritableSubdirs = @(
     'Temp\', 'Tasks\', 'tracing\', 'ServiceProfiles\', 'Registration\CRMLog\',
@@ -153,25 +141,20 @@ $DllWindowsWritableSubdirs = @(
     'debug\WIA\', 'System32\FxsTmp\', 'System32\com\dmp\'
 ) | ForEach-Object { $DllWinRoot + $_ }
 
-# Emulator install folders (PREFIX match, so BlueStacks_nxt / BlueStacks_msi2 / MSI App Player ... all count).
-# Modules in here are only vetted against the graphics-proxy rule (B).
+# Emulator install folders (PREFIX match).
 $DllEmulatorPrefixes = @('C:\Program Files\BlueStacks', 'C:\Program Files\MSI App Player')
 
-# If BlueStacks / MSI App Player is installed elsewhere (e.g. D:\BlueStacks_nxt), the folder that holds a
-# validly BlueStacks/MSI-signed HD-Player.exe is treated as an emulator folder automatically.
 $TrustSignedInstallDir = $true
 $EmulatorSignerRegex   = '(?i)(BlueStack|MICRO-STAR|\bMSI\b)'
 
-# Graphics proxy DLL names (rule B). A proxy that is not signed by a trusted GPU / OS / emulator vendor is critical.
+# Graphics proxy DLL names.
 $GraphicsProxyRegex  = '(?i)^(opengl32|d3d11|d3d9|dxgi|glew32)\.dll$'
 $GraphicsSignerRegex = '(?i)(Microsoft|BlueStack|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b)'
 
-# Known hook / cheat DLL file names (kept deliberately narrow to avoid false accusations).
-# Only applied to DLLs loaded from OUTSIDE the trusted folders.
+# Known hook / cheat DLL file names.
 $KnownCheatDllRegex = '(?i)(cheat|chams|wall[-_ ]?hack|aim[-_ ]?bot|injector|inject[-_]?dll)'
 
-# SHA-256 allow-list: organizers can list DLLs they have verified as legitimate (for example a stock
-# unsigned glew32.dll shipped with your BlueStacks build). The alert block prints the SHA-256 of every flagged DLL.
+# SHA-256 allow-list for DLLs the organizers have verified.
 $KnownGoodDllHashes = @(
     # 'PASTE-SHA256-HERE'
 )
@@ -181,17 +164,19 @@ $KnownGoodDllHashes = @(
 # ---------------------------------------------------------------
 $W = @{
     EventLogCleared   = 60
-    PrefetchEmpty     = 50   # only when Prefetch is actually enabled
-    PrefetchFresh     = 50   # only when Prefetch is actually enabled
+    PrefetchEmpty     = 50
+    PrefetchFresh     = 50
     BamDeletedFirst   = 60
-    BamDeletedExtra   = 10   # each additional (total capped at 80)
+    BamDeletedExtra   = 10
     UsnInactive       = 35
     UsnRecent         = 30
     TestSigning       = 60
+    DefenderExclusion = 25
+    DefenderThreat    = 25
     BsRoot            = 60
     BsAdb             = 35
     VmHandle          = 70
-    InjectedDll       = 80   # v3.5: injected / proxy DLL inside HD-Player.exe
+    InjectedDll       = 80
     AutoHotkey        = 25
     MacroJson         = 25
     OverlayUnsigned   = 25
@@ -253,13 +238,7 @@ public static class AcNative
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
 
-    // ------------------------------------------------------------
-    // QUICKEDIT PROTECTION
-    // In a classic console window, clicking inside it enters "Select" mode and
-    // PAUSES the script until a key is pressed. Clearing ENABLE_QUICK_EDIT_MODE
-    // (0x0040) and setting ENABLE_EXTENDED_FLAGS (0x0080) prevents that.
-    // The original console mode is saved so it can be restored at the end.
-    // ------------------------------------------------------------
+    // QuickEdit protection: a click in the console would otherwise pause the script.
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern IntPtr GetStdHandle(int nStdHandle);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -307,9 +286,6 @@ public static class AcNative
 
     // Returns PIDs (other than us / the target) that hold a handle to targetPid
     // with PROCESS_VM_READ (0x10) or PROCESS_VM_WRITE (0x20).
-    // Technique: open the target once, find OUR handle in the system handle table
-    // to learn the kernel object address, then list every other handle that
-    // points to the same object.
     public static int[] FindVmHandleOwners(int targetPid)
     {
         var owners = new HashSet<int>();
@@ -356,8 +332,7 @@ public static class AcNative
         var res = new int[owners.Count]; owners.CopyTo(res); return res;
     }
 
-    // Returns PIDs owning visible, topmost, layered, click-through windows
-    // (typical of external ESP / overlay panels).
+    // Returns PIDs owning visible, topmost, layered, click-through windows.
     public static int[] FindClickThroughOverlays()
     {
         var pids = new HashSet<int>();
@@ -378,7 +353,6 @@ public static class AcNative
 '@
 }
 
-# Disable QuickEdit right away so an accidental click can never freeze the watchdog.
 [void][AcNative]::DisableQuickEdit()
 if ([AcNative]::IsQuickEditEnabled()) {
     Write-Host "[!] Could not disable QuickEdit. Do NOT click inside this window during the match." -ForegroundColor Yellow
@@ -407,12 +381,10 @@ $script:LastTick              = Get-Date
 $script:PreMatchTime          = $null
 $script:PreMatchFlagged       = @()
 
-# Loaded-DLL inspection state (v3.5)
-$script:DllSigCache   = @{}     # key: path|size|lastWriteTicks -> signature info (verified once, then reused)
-$script:DllEnumState  = 'NONE'  # NONE (emulator not running) | OK | FAILED (module list unreadable)
+$script:DllSigCache   = @{}
+$script:DllEnumState  = 'NONE'  # NONE | OK | FAILED
 $script:DllFailStreak = 0
 
-# Windows Store (UWP) package state - loaded lazily on first WindowsApps path
 $script:WindowsAppsRoot = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
 $script:AppxRoots       = $null
 $script:AppxLoaded      = $false
@@ -423,13 +395,11 @@ function Format-Span([TimeSpan]$ts) {
     return ('{0:00}:{1:00}:{2:00}' -f [int][Math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds)
 }
 
-# Records one chronological event. Level: INFO | WARNING | CRITICAL
 function Add-Timeline([string]$Level, [string]$Category, [string]$Message) {
     [void]$script:TimelineLog.Add([pscustomobject]@{
         Time = (Get-Date); Level = $Level; Category = $Category; Message = $Message })
 }
 
-# Masks the Windows user name in paths (set $MaskUserNames = $false to show it).
 function Hide-User([string]$Path) {
     if (-not $Path -or -not $MaskUserNames) { return $Path }
     return ($Path -replace '(?i)^([A-Z]:\\Users\\)[^\\]+', '${1}<user>')
@@ -437,16 +407,11 @@ function Hide-User([string]$Path) {
 
 function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WARNING' } }
 
-# -Level is optional: leave empty to derive INFO (0 points) / CRITICAL / WARNING from the points,
-# or pass 'INFO' / 'WARNING' / 'CRITICAL' explicitly. INFO findings never count as a problem.
 function Add-Finding([string]$Category, [string]$Detail, [int]$Points, [string[]]$Items = @(), [string]$Level = '') {
     if (-not $Level) { $Level = if ($Points -le 0) { 'INFO' } else { Get-Level $Points } }
     [void]$script:Findings.Add([pscustomobject]@{ Category = $Category; Detail = $Detail; Points = $Points; Items = $Items; Level = $Level })
 }
 
-# Windows Store / UWP executables are package-signed, not file-signed.
-# Returns $true when the path is inside C:\Program Files\WindowsApps\ (and, if enabled,
-# inside the install folder of a package that is actually registered with Windows).
 function Test-WindowsAppsPath([string]$Path) {
     if (-not $Path) { return $false }
     if (-not $Path.StartsWith($script:WindowsAppsRoot, [StringComparison]::OrdinalIgnoreCase)) { return $false }
@@ -461,7 +426,6 @@ function Test-WindowsAppsPath([string]$Path) {
             if ($roots.Count -gt 0) { $script:AppxRoots = $roots }
         } catch { }
     }
-    # Package list unavailable -> fall back to the protected-folder prefix alone.
     if (-not $script:AppxRoots) { return $true }
 
     foreach ($r in $script:AppxRoots) {
@@ -470,14 +434,12 @@ function Test-WindowsAppsPath([string]$Path) {
     return $false
 }
 
-# Returns $true when the file is NOT validly signed. Cached per path.
-# Used ONLY to vet handle owners and overlay windows (never to flag ordinary programs).
 function Test-Unsigned([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
     if ($script:SigCache.ContainsKey($Path)) { return $script:SigCache[$Path] }
     $bad = $true
     if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
-        $bad = $false    # Store / UWP package
+        $bad = $false
     } else {
         try { $bad = ((Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status -ne 'Valid') } catch { $bad = $true }
     }
@@ -486,8 +448,6 @@ function Test-Unsigned([string]$Path) {
     return $bad
 }
 
-# High-contrast badge: [CRITICAL - RED] / [WARNING - YELLOW] / [INFO - CYAN] / [CLEAN - GREEN]
-# -All prints every sub-item (used for full evidence in the post-match report).
 function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @(), [switch]$All) {
     switch ($Level) {
         'CRITICAL' { $tag = '[CRITICAL - RED]';   $bg = 'Red';    $fg = 'White'; $tc = 'Red' }
@@ -502,7 +462,6 @@ function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @(), [swi
     if (-not $All -and $Items.Count -gt 10) { Write-Host "      ... and $($Items.Count - 10) more" -ForegroundColor $tc }
 }
 
-# One timeline row: time + colored badge + category + message.
 function Write-TimelineLine($e) {
     switch ($e.Level) {
         'CRITICAL' { $tag = '[CRITICAL - RED]';   $bg = 'Red';    $fg = 'White'; $tc = 'Red' }
@@ -514,7 +473,6 @@ function Write-TimelineLine($e) {
     Write-Host (' {0}: {1}' -f $e.Category, $e.Message) -ForegroundColor $tc
 }
 
-# Anti-spoof live header: exact local time (with seconds) and session code.
 function Show-Header([string]$Title) {
     $bar = '=' * 80
     Write-Host ''
@@ -533,7 +491,6 @@ function Write-Section([string]$Title) {
     Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkCyan
 }
 
-# Massive red alert block (word-wrapped so long paths/hashes stay readable).
 function Write-AlertBlock([string[]]$Rows) {
     $w = 78; $inner = $w - 6
     $bar = '#' * $w
@@ -555,8 +512,6 @@ function Write-AlertBlock([string[]]$Rows) {
     Write-Host ''
 }
 
-# Hashes the suspect immediately (before a self-deleting cleaner can remove it),
-# records it in the timeline and shows the alert. Nothing is sent anywhere.
 function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
     $script:AlertCount++
     $hash = 'UNREADABLE'
@@ -577,13 +532,8 @@ function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
 }
 
 # ---------------------------------------------------------------
-# 3. REUSABLE DETECTION FUNCTIONS (pre-match AND every watchdog cycle)
+# 3. REUSABLE DETECTION FUNCTIONS
 # ---------------------------------------------------------------
-
-# Decides whether a process holding a handle to HD-Player.exe is legitimate.
-#   - System/emulator helpers and screen-share/recording apps are trusted by NAME,
-#     but ONLY if the file is validly signed (renamed cheats are not trusted).
-#   - Protected system processes whose path cannot be read are trusted by name.
 function Test-TrustedHandleOwner($Proc, [string]$Path) {
     $name = $Proc.ProcessName
     $nameMatches = ($name -match $TrustedSystemRegex) -or ($name -match $TrustedRecorderRegex)
@@ -613,8 +563,6 @@ function Get-HandleSuspects {
     return $out
 }
 
-# Unsigned processes owning click-through, topmost overlay windows.
-# Validly signed overlays (Discord, NVIDIA, Xbox Game Bar...) pass automatically.
 function Get-OverlaySuspects {
     $out = @()
     foreach ($ovPid in [AcNative]::FindClickThroughOverlays()) {
@@ -636,14 +584,7 @@ function Get-OverlaySuspects {
     return $out
 }
 
-# ---------------------------------------------------------------
-# LOADED-DLL INSPECTION (v3.5)  - Chams / Wallhack / Location-Hack panels
-# Cheats of this kind inject a DLL into HD-Player.exe (or drop a proxy graphics DLL),
-# then close their external handle. The module stays loaded, so the module list shows it.
-# ---------------------------------------------------------------
-
-# Signature check with a cache keyed by path + size + last-write time:
-# every distinct file is verified only once, and a file that is swapped is re-verified.
+# --- Loaded-DLL inspection ---
 function Get-DllSignature([string]$Path) {
     $fi = $null
     try { $fi = New-Object System.IO.FileInfo($Path) } catch { }
@@ -668,7 +609,6 @@ function Get-DllSignature([string]$Path) {
     return $info
 }
 
-# SHA-256 of a flagged DLL (computed once, stored in the cached signature record).
 function Get-DllHash([string]$Path, $Sig) {
     if ($Sig.Hash) { return $Sig.Hash }
     $h = 'UNREADABLE'
@@ -677,8 +617,6 @@ function Get-DllHash([string]$Path, $Sig) {
     return $h
 }
 
-# If HD-Player.exe is validly signed by BlueStacks / MSI, the folder it runs from is an emulator folder
-# (covers installs on D:\ etc.). Returns the folder with a trailing backslash, or $null.
 function Get-EmulatorDir([string]$ExePath) {
     if (-not $TrustSignedInstallDir -or -not $ExePath) { return $null }
     $sig = Get-DllSignature $ExePath
@@ -688,11 +626,6 @@ function Get-EmulatorDir([string]$ExePath) {
     return $null
 }
 
-# Zone of a loaded module:
-#   System   = trusted folder (C:\Windows\, Common Files)  -> not inspected (fast path, no disk access)
-#   Emulator = BlueStacks / MSI folder                     -> only graphics proxy DLLs are vetted (rule B)
-#   Other    = anywhere else (Desktop, Downloads, Temp, AppData, D:\ ...) -> signature required (rule A)
-# World-writable sub-folders of C:\Windows (Temp, Tasks ...) are NOT trusted and count as 'Other'.
 function Get-DllZone([string]$Path, [string]$HdDir) {
     foreach ($w in $DllWindowsWritableSubdirs) {
         if ($Path.StartsWith($w, [StringComparison]::OrdinalIgnoreCase)) { return 'Other' }
@@ -707,8 +640,6 @@ function Get-DllZone([string]$Path, [string]$HdDir) {
     return 'Other'
 }
 
-# Inspects every module loaded inside every HD-Player.exe instance.
-# Sets $script:DllEnumState (NONE / OK / FAILED) for the callers.
 function Get-DllSuspects {
     $out = @()
     $anyRunning = $false; $anyFail = $false
@@ -726,10 +657,10 @@ function Get-DllSuspects {
             $path = $null; try { $path = $m.FileName } catch { continue }
             if (-not $path) { continue }
             if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
-            if ($exePath -and ($path -ieq $exePath)) { continue }      # the emulator's own executable
+            if ($exePath -and ($path -ieq $exePath)) { continue }
 
             $zone = Get-DllZone $path $hdDir
-            if ($zone -eq 'System') { continue }                       # fast path: trusted folders are never touched
+            if ($zone -eq 'System') { continue }
 
             $dllName = [System.IO.Path]::GetFileName($path)
             $isProxy = ($dllName -match $GraphicsProxyRegex)
@@ -737,14 +668,12 @@ function Get-DllSuspects {
             $sig     = $null
 
             if ($zone -eq 'Emulator') {
-                # Rule B: graphics proxy DLL inside the BlueStacks / MSI folder must be signed by a trusted vendor.
                 if (-not $isProxy) { continue }
                 $sig = Get-DllSignature $path
                 if (-not ($sig.Valid -and ($sig.Signer -match $GraphicsSignerRegex))) {
                     $reason = "Graphics proxy DLL '$dllName' inside the emulator folder is NOT signed by Microsoft/BlueStacks/NVIDIA/AMD/Intel (signature: $($sig.Status))"
                 }
             } else {
-                # Rule A: module loaded from outside the trusted folders.
                 $sig = Get-DllSignature $path
                 if ($dllName -match $KnownCheatDllRegex) {
                     $reason = "Known hook/cheat DLL name '$dllName' loaded from outside the trusted folders (signature: $($sig.Status))"
@@ -756,10 +685,10 @@ function Get-DllSuspects {
                 }
             }
 
-            if (-not $reason) { continue }                              # validly signed GPU/overlay/OS DLLs end here
+            if (-not $reason) { continue }
 
             $hash = Get-DllHash $path $sig
-            if ($KnownGoodDllHashes -contains $hash) { continue }       # organizer-verified legitimate file
+            if ($KnownGoodDllHashes -contains $hash) { continue }
 
             $signerShort = if ($sig.Signer) { $sig.Signer.Substring(0, [Math]::Min(80, $sig.Signer.Length)) } else { 'none' }
             $out += [pscustomobject]@{
@@ -778,7 +707,6 @@ function Get-DllSuspects {
     return $out
 }
 
-# Executables run in the lookback window from Temp/Downloads/AppData that no longer exist (BAM).
 function Get-DeletedExes {
     $result = @()
     try {
@@ -815,6 +743,86 @@ function Get-DeletedExes {
     return $result
 }
 
+# --- Windows Defender helpers ---
+# Masks the user name anywhere in a string (Defender resources can carry prefixes).
+function Format-DefenderText([string]$Text) {
+    if ($Text -and $MaskUserNames) { return ($Text -replace '(?i)([A-Z]:\\Users\\)[^\\]+', '${1}<user>') }
+    return $Text
+}
+
+function Test-RiskyExclusion([string]$Entry) {
+    $p = [Environment]::ExpandEnvironmentVariables($Entry).Trim().Trim('"')
+    if ($p -match $DefenderPlatformRegex)   { return $false }
+    if ($p -match $DefenderUserFolderRegex) { return $true }
+    if ($p -match '(?i)\.exe$')             { return $true }
+    if ($p -match $DefenderToolNameRegex)   { return $true }
+    # Whole drives and custom folders are reported; vendor subfolders of Windows / Program Files are not.
+    return ($p -notmatch '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\))\\.+')
+}
+
+function Invoke-DefenderExclusionCheck {
+    try {
+        $mp = Get-MpPreference -ErrorAction Stop
+        $entries = @()
+        foreach ($x in @($mp.ExclusionPath))    { if ($x) { $entries += [pscustomobject]@{ Kind = 'Path';    Value = [string]$x } } }
+        foreach ($x in @($mp.ExclusionProcess)) { if ($x) { $entries += [pscustomobject]@{ Kind = 'Process'; Value = [string]$x } } }
+
+        if (@($entries | Where-Object { $_.Value -like 'N/A*' }).Count -gt 0) {
+            Add-Finding 'DefenderExclusion' 'Exclusion list is hidden by Windows policy - NOT VERIFIED (0 points)' 0 -Level 'INFO'
+            return
+        }
+
+        $risky = @(); $other = @()
+        foreach ($e in $entries) {
+            $line = "$($e.Kind) exclusion: $(Format-DefenderText $e.Value)"
+            if (Test-RiskyExclusion $e.Value) { $risky += $line }
+            elseif ([Environment]::ExpandEnvironmentVariables($e.Value) -notmatch $DefenderPlatformRegex) { $other += $line }
+        }
+        if ($risky.Count -gt 0) {
+            Add-Finding 'DefenderExclusion' "Suspicious Defender exclusion(s): $($risky.Count) - inspect on screen share" $W.DefenderExclusion $risky -Level 'WARNING'
+        }
+        if ($other.Count -gt 0) {
+            Add-Finding 'DefenderExclusion' "Other exclusion(s), 0 points: $($other -join '; ')" 0 -Level 'INFO'
+        }
+    } catch {
+        Add-Finding 'DefenderExclusion' 'Defender preferences could not be read - NOT VERIFIED (0 points)' 0 -Level 'INFO'
+    }
+}
+
+function Invoke-DefenderThreatCheck {
+    try {
+        $cutoff = (Get-Date).AddHours(-$DefenderLookbackHrs)
+        $recent = @(Get-MpThreatDetection -ErrorAction Stop |
+                    Where-Object { $_.InitialDetectionTime -and $_.InitialDetectionTime -ge $cutoff } |
+                    Sort-Object InitialDetectionTime -Descending)
+        if ($recent.Count -eq 0) { return }
+
+        # Detection records carry only a ThreatID; names come from Get-MpThreat.
+        $names = @{}
+        try {
+            foreach ($t in @(Get-MpThreat -ErrorAction Stop)) { $names[[string]$t.ThreatID] = $t.ThreatName }
+        } catch { }
+
+        $items = @()
+        foreach ($d in $recent) {
+            $name = $names[[string]$d.ThreatID]
+            if (-not $name) { $name = "ThreatID $($d.ThreatID)" }
+            $when = $d.InitialDetectionTime.ToString('yyyy-MM-dd hh:mm:ss tt')
+            $resources = @($d.Resources | Where-Object { $_ })
+            if ($resources.Count -eq 0) { $resources = @('(no resource path recorded)') }
+            foreach ($r in $resources) {
+                # Drop the type prefix (file:_ etc.) and anything after '|' (download URLs).
+                $clean = (([string]$r) -replace '^[A-Za-z]+:_', '') -replace '\|.*$', ''
+                $items += "$name | $when | $(Format-DefenderText $clean)"
+            }
+        }
+        $items = @($items | Select-Object -Unique)
+        Add-Finding 'DefenderThreat' "Defender detection(s) in the last $DefenderLookbackHrs h: $($recent.Count)" $W.DefenderThreat $items -Level 'WARNING'
+    } catch {
+        Add-Finding 'DefenderThreat' 'Defender threat history could not be read - NOT VERIFIED (0 points)' 0 -Level 'INFO'
+    }
+}
+
 # ---------------------------------------------------------------
 # 4. SESSION CODE  (no prompts - the scan starts immediately)
 # ---------------------------------------------------------------
@@ -835,8 +843,6 @@ try {
     if ($sys.Count -gt 0) { Add-Finding 'EventLog' "System log cleared (Event 104) at $($sys[0].TimeCreated)" $W.EventLogCleared }
 } catch { }
 
-# PREFETCH (v3.4): optimized Windows builds (AtlasOS, Ghost Spectre, ReviOS...) disable Prefetch / SysMain.
-# When Prefetch is disabled, an empty folder is NORMAL, so the wipe checks run ONLY if it is really enabled.
 Write-Host "[*] Checking Prefetch..." -ForegroundColor Cyan
 try {
     $pfReg  = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -ErrorAction SilentlyContinue
@@ -875,8 +881,6 @@ if ($preBam.Count -gt 0) {
     Add-Finding 'BAM' "Self-deleted executables found: $($preBam.Count)" $pts $deletedExes
 }
 
-# USN JOURNAL (v3.4): journals created days ago are normal (Windows install / update / cleanup).
-# Flag ONLY a journal (re)created within the last $UsnRecentHrs hours, or journaling completely disabled.
 Write-Host "[*] Checking USN journal..." -ForegroundColor Cyan
 try {
     $usn = (& fsutil usn queryjournal C: 2>&1) -join "`n"
@@ -888,11 +892,9 @@ try {
         if ($ageMin -ge -1 -and $ageMin -le ($UsnRecentHrs * 60)) {
             Add-Finding 'USN' "USN journal was recreated on $($created.ToString('yyyy-MM-dd hh:mm:ss tt')) ($([int]$ageMin) min before the scan - within the last $UsnRecentHrs h)" $W.UsnRecent
         }
-        # Older than $UsnRecentHrs hours -> ignored (0 points).
     }
 } catch { }
 
-# KERNEL TEST-SIGNING + SECURE BOOT (v3.4)
 Write-Host "[*] Checking kernel test-signing and Secure Boot..." -ForegroundColor Cyan
 $testSignSource = $null
 try {
@@ -920,6 +922,10 @@ try {
     Add-Finding 'SecureBoot' 'Secure Boot state unavailable (Legacy BIOS or unsupported firmware) - informational only (0 points)' 0 -Level 'INFO'
 }
 
+Write-Host "[*] Checking Windows Defender exclusions and threat history..." -ForegroundColor Cyan
+Invoke-DefenderExclusionCheck
+Invoke-DefenderThreatCheck
+
 # ---------------------------------------------------------------
 # 6. BLUESTACKS INTEGRITY + CHEAT DETECTION
 # ---------------------------------------------------------------
@@ -929,7 +935,6 @@ foreach ($dir in $bsDirs) {
     $conf = Join-Path $dir 'bluestacks.conf'
     if (Test-Path -LiteralPath $conf) {
         foreach ($line in (Get-Content -LiteralPath $conf -ErrorAction SilentlyContinue)) {
-            # Only lines that enable root or ADB are inspected; FPS/RAM/CPU keys are ignored.
             if ($line -match '^(?<k>bst\.[^=]*(?:root|adb)[^=]*)="1"') {
                 $key = $Matches['k']
                 if ($key -match 'root') { Add-Finding 'BlueStacks' "ROOT ENABLED: $key" $W.BsRoot }
@@ -937,7 +942,6 @@ foreach ($dir in $bsDirs) {
             }
         }
     }
-    # Macro scripts: file names only, contents are never read
     $us = Join-Path $dir 'UserScripts'
     if (Test-Path -LiteralPath $us) {
         $macros = @(Get-ChildItem -LiteralPath $us -Filter *.json -File -ErrorAction SilentlyContinue)
@@ -950,14 +954,12 @@ foreach ($dir in $bsDirs) {
 Write-Host "[*] Checking emulator memory access, loaded DLLs, macros and overlays..." -ForegroundColor Cyan
 $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
 
-# Foreign memory handles on HD-Player.exe (validly signed Discord/OBS/NVIDIA/ShareX/Bandicam are ignored)
 if (-not (Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
     Add-Finding 'MemoryHandle' 'HD-Player.exe is not running yet - handle and loaded-DLL checks will run in the live watchdog once the emulator opens' 0 -Level 'INFO'
 }
 $preHandles = @(Get-HandleSuspects)
 foreach ($s in $preHandles) { Add-Finding 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle }
 
-# Injected / proxy DLLs inside HD-Player.exe (v3.5): Chams / Wallhack / Location-Hack panels
 $preDll = @(Get-DllSuspects)
 if ($preDll.Count -gt 0) {
     $dllItems = @($preDll | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path) | SHA-256 $($_.Hash)" })
@@ -981,28 +983,25 @@ if     ($hasCritical -or $score -ge 60) { $status = 'FLAGGED / HIGH RISK'; $leve
 elseif ($score -ge 25)                  { $status = 'WARNING';             $level = 'WARNING';  $bg = 'Yellow'; $fg = 'Black' }
 else                                    { $status = 'CLEAN';               $level = 'CLEAN';    $bg = 'Green';  $fg = 'Black' }
 
-# Saved so the POST-MATCH report can print the exact evidence (not just a count).
 $script:PreMatchTime    = Get-Date
 $script:PreMatchFlagged = @($script:Findings | Where-Object { $_.Level -ne 'INFO' })
 
 $checks = [ordered]@{
-    EventLog     = 'Event log wipe (Event 1102 / 104)'
-    Prefetch     = 'Prefetch integrity'
-    BAM          = 'Deleted executables (BAM history)'
-    USN          = 'USN journal'
-    TestSigning  = 'Kernel test-signing mode'
-    SecureBoot   = 'Secure Boot'
-    BlueStacks   = 'BlueStacks root / ADB flags'
-    Macro        = 'Macros (AutoHotkey / BlueStacks scripts)'
-    MemoryHandle = 'Memory handles on HD-Player.exe'
-    DllInjection = 'Injected / proxy DLLs inside HD-Player.exe'
-    Overlay      = 'Click-through overlay windows'
+    EventLog          = 'Event log wipe (Event 1102 / 104)'
+    Prefetch          = 'Prefetch integrity'
+    BAM               = 'Deleted executables (BAM history)'
+    USN               = 'USN journal'
+    TestSigning       = 'Kernel test-signing mode'
+    SecureBoot        = 'Secure Boot'
+    DefenderExclusion = 'Windows Defender exclusions'
+    DefenderThreat    = 'Windows Defender threat history'
+    BlueStacks        = 'BlueStacks root / ADB flags'
+    Macro             = 'Macros (AutoHotkey / BlueStacks scripts)'
+    MemoryHandle      = 'Memory handles on HD-Player.exe'
+    DllInjection      = 'Injected / proxy DLLs inside HD-Player.exe'
+    Overlay           = 'Click-through overlay windows'
 }
 
-# Ultra-clean findings list (pre-match only):
-#   - Nothing wrong  -> ONE green line.
-#   - Something wrong -> only the flagged checks are expanded (details, paths, timestamps).
-#   - Purely informational notes are shown as a short [INFO - CYAN] line (0 points).
 function Write-FindingsList {
     $flagged = 0
     $notes   = @()
@@ -1016,13 +1015,13 @@ function Write-FindingsList {
             $flagged++
             foreach ($f in $real) {
                 $lvl = if ($f.Level) { $f.Level } else { Get-Level $f.Points }
-                Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items
+                Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items -All:($f.Category -like 'Defender*')
             }
         }
         foreach ($f in $info) { $notes += ("{0}: {1}" -f $checks[$key], $f.Detail) }
     }
 
-    if ($flagged -eq 0) { Write-Badge 'CLEAN' 'All system & emulator checks passed.' }
+    if ($flagged -eq 0) { Write-Badge 'CLEAN' 'No problems found by the checks that ran (see INFO notes).' }
     foreach ($n in $notes) { Write-Badge 'INFO' $n }
 }
 
@@ -1037,12 +1036,12 @@ Write-Host ''
 Write-Host ('=' * 80) -ForegroundColor Cyan
 
 # ---------------------------------------------------------------
-# 8. LIVE WATCHDOG FUNCTIONS (watchdog runs minimized during the match)
+# 8. LIVE WATCHDOG FUNCTIONS
 # ---------------------------------------------------------------
 function Invoke-WatchdogScan {
     $script:TotalWatchdogScans++
 
-    # 1. Emulator state (closed / restarted / instance replaced between scans)
+    # 1. Emulator state
     $curPids = @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $hdNow   = ($curPids.Count -gt 0)
     $gone    = @($script:HdPids | Where-Object { $curPids -notcontains $_ })
@@ -1063,7 +1062,7 @@ function Invoke-WatchdogScan {
     $script:HdPids  = $curPids
     $script:HdState = if ($hdNow) { 'RUNNING' } else { 'NOT RUNNING' }
 
-    # 2. AutoHotkey launched mid-match (ordinary programs are intentionally NOT inspected)
+    # 2. AutoHotkey launched mid-match
     foreach ($p in @(Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue)) {
         $key = $null; try { $key = "ahk:$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
         if ($alerted.ContainsKey($key)) { continue }
@@ -1073,16 +1072,14 @@ function Invoke-WatchdogScan {
         Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
     }
 
-    # 3. New VM_READ / VM_WRITE handles on HD-Player.exe
+    # 3. New memory handles
     foreach ($s in @(Get-HandleSuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
         Invoke-CheatAlert $s 'Memory access to HD-Player.exe detected mid-match' 'MemoryHandle'
     }
 
-    # 4. Injected / proxy DLL modules inside HD-Player.exe (v3.5)
-    #    Trusted-folder modules are skipped without touching the disk and signatures are cached,
-    #    so this check costs almost nothing per cycle.
+    # 4. Injected / proxy DLL modules
     foreach ($s in @(Get-DllSuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
@@ -1097,7 +1094,7 @@ function Invoke-WatchdogScan {
         $script:DllFailStreak = 0
     }
 
-    # 5. New click-through topmost overlays
+    # 5. New overlays
     foreach ($s in @(Get-OverlaySuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
@@ -1119,7 +1116,6 @@ function Update-StatusLine([int]$SecondsToScan) {
     Write-Host ("`r" + $text.PadRight($width - 1)) -NoNewline -ForegroundColor $color
 }
 
-# --- Scan Integrity Check -------------------------------------------------
 function Get-ScanIntegrity {
     $elapsed   = ($script:MatchEndTime - $script:MatchStartTime).TotalSeconds
     $expected  = [int][Math]::Floor($elapsed / $WatchdogSeconds)
@@ -1140,7 +1136,6 @@ function Get-ScanIntegrity {
     }
 }
 
-# --- Post-match forensic re-check (catches cleaners run DURING the match) ---
 function Invoke-PostMatchRecheck {
     Write-Host "[*] Running post-match forensic re-check..." -ForegroundColor Cyan
     try {
@@ -1161,22 +1156,16 @@ function Invoke-PostMatchRecheck {
     } catch { }
 }
 
-# --- ULTRA-CLEAN POST-MATCH REPORT ----------------------------------------
-#   Session verification is always shown. The exact pre-match findings, Scan
-#   Continuity and Chronological Alerts are expanded ONLY when something is
-#   wrong. If everything is fine, a single [CLEAN - GREEN] line is printed.
 function Show-PostMatchReport($Integrity) {
     Clear-Host
     Show-Header 'POST-MATCH AUDIT REPORT'
 
-    # 1. Session verification
     Write-Section '1. SESSION VERIFICATION'
     Write-Host ("  Session code : #$sessionCode   (must match the pre-match scan)") -ForegroundColor White
     Write-Host ("  Match start  : " + $script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Match end    : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Duration     : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
 
-    # 2. Exact pre-match evidence (WARNING / CRITICAL only; INFO notes are not repeated)
     $preFlagged = @($script:PreMatchFlagged)
     $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $preWarn    = @($preFlagged | Where-Object { $_.Level -eq 'WARNING'  }).Count
@@ -1189,27 +1178,22 @@ function Show-PostMatchReport($Integrity) {
         }
     }
 
-    # Mid-match / post-match suspicious events (integrity events are covered by the continuity section;
-    # the pre-match summary line is covered by the exact evidence above)
     $alerts = @($script:TimelineLog |
                 Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
                 Sort-Object Time)
     $nCrit = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $nWarn = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
 
-    # 3. Scan continuity - shown only when tampered
     if ($Integrity.Suspicious) {
         Write-Section '3. SCAN CONTINUITY'
         Write-Badge 'CRITICAL' 'TAMPERED - Process Suspension / Tampering Detected' $Integrity.Reasons
     }
 
-    # 4. Chronological alerts - shown only when there are any
     if ($alerts.Count -gt 0) {
         Write-Section '4. CHRONOLOGICAL ALERTS (DURING / AFTER THE MATCH)'
         foreach ($e in $alerts) { Write-TimelineLine $e }
     }
 
-    # Overall verdict
     Write-Host ''
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
@@ -1217,7 +1201,7 @@ function Show-PostMatchReport($Integrity) {
     } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:HdPlayerInterruptions -gt 0) {
         Write-Host '  OVERALL: [WARNING - YELLOW]  Moderator judgment needed.  ' -ForegroundColor Black -BackgroundColor Yellow
     } else {
-        Write-Badge 'CLEAN' 'All system & emulator checks passed.'
+        Write-Badge 'CLEAN' 'No problems found by the checks that ran.'
     }
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     Write-Host ''
@@ -1225,11 +1209,7 @@ function Show-PostMatchReport($Integrity) {
 
 # ---------------------------------------------------------------
 # 9. START THE MATCH WATCHDOG AUTOMATICALLY (no ENTER required)
-#    The pre-match result above stays on screen; the watchdog banner and
-#    the ticking [WATCHDOG ACTIVE] line are printed directly below it.
 # ---------------------------------------------------------------
-
-# Suspects already shown in the pre-match scan are not re-alerted every cycle.
 $alerted = @{}
 foreach ($s in ($preHandles + $preOverlays + $preDll)) { $alerted[$s.Key] = $true }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
@@ -1247,7 +1227,6 @@ Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status)
 if ($script:HdEverSeen) { Add-Timeline 'INFO' 'Emulator' "HD-Player.exe already running at match start (PID(s): $($script:HdPids -join ','))" }
 else                    { Add-Timeline 'INFO' 'Emulator' 'HD-Player.exe not running yet at match start (waiting for the player to open the emulator)' }
 
-# NOTE: no Clear-Host here - the pre-match summary must remain visible for the screen share.
 Write-Host ''
 Write-Host " MATCH MONITORING STARTED AUTOMATICALLY at $(Get-Now)   |   SESSION #$sessionCode " -ForegroundColor Black -BackgroundColor Green
 Write-Host ''
@@ -1264,8 +1243,6 @@ try {
     while ($true) {
         Start-Sleep -Seconds 1
 
-        # Frozen / suspended detection: this loop ticks every ~1s. A long gap means the
-        # PowerShell process was suspended (or the PC slept) and just resumed.
         $nowTick = Get-Date
         $gap = ($nowTick - $script:LastTick).TotalSeconds
         if ($gap -gt $StallThresholdSec) {
@@ -1292,10 +1269,9 @@ try {
         if ((Get-Date) -ge $nextScan) {
             Clear-StatusLine
             Invoke-WatchdogScan
-            # Fixed-rate schedule; if a scan overran (or the process was frozen), do not "catch up".
             $nextScan = $nextScan.AddSeconds($WatchdogSeconds)
             if ($nextScan -le (Get-Date)) { $nextScan = (Get-Date).AddSeconds($WatchdogSeconds) }
-            $script:LastTick = Get-Date    # scan duration is not counted as a freeze
+            $script:LastTick = Get-Date
         }
         $left = [Math]::Max(0, [int][Math]::Ceiling(($nextScan - (Get-Date)).TotalSeconds))
         Update-StatusLine $left
@@ -1311,7 +1287,6 @@ finally {
     Write-Host ''
     Invoke-PostMatchRecheck
 
-    # A never-seen emulator is logged as an alert.
     if (-not $script:HdEverSeen) {
         Add-Timeline 'WARNING' 'Emulator' 'HD-Player.exe was never seen running during the match'
     }
