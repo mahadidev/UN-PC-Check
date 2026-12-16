@@ -76,7 +76,7 @@ $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam
 # ---------------------------------------------------------------
 # Known vulnerable drivers commonly abused by kernel cheats (BYOVD)
 $ByovdDriverRegex = '(?i)^(iqvw64e|iqvw64|dbutil_2_3|ene|zam64|zamguard64|gdrv|rtcore64|atszio64|cpuz141|msio64|winring0x64|phymemx64|asio|hw|glckio2|ntiolib_x64)\.sys$'
-$CheatDriverRegex = '(?i)(cheat|hack|bypass|spoofer|kdmapper|drvmap|vanguard_bypass|aimbot)'
+$CheatDriverRegex = '(?i)(cheat|bypass|spoofer|kdmapper|drvmap|vanguard_bypass|aimbot)'
 
 # ---------------------------------------------------------------
 # LOADED-DLL INSPECTION SETTINGS
@@ -535,7 +535,8 @@ function Get-KernelDriverSuspects {
     foreach ($raw in $rawDrivers) {
         $path = Resolve-KernelPath $raw
         if (-not $path) { continue }
-        $fileName = [System.IO.Path]::GetFileName($path)
+     if ($path -like 'C:\Program Files\Process Hacker 2\kprocesshacker.sys' -or $path -like 'C:\Windows\system32\Drivers\PROCEXP*.SYS') { continue }
+     $fileName = [System.IO.Path]::GetFileName($path)
         $reason = $null
         if ($fileName -match $ByovdDriverRegex) {
       $inTrustedDir = $path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\'
