@@ -538,7 +538,12 @@ function Get-KernelDriverSuspects {
         $fileName = [System.IO.Path]::GetFileName($path)
         $reason = $null
         if ($fileName -match $ByovdDriverRegex) {
-            $reason = "Known vulnerable BYOVD driver '$fileName' loaded in kernel (commonly used to map unsigned cheat drivers)"
+      $inTrustedDir = $path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\'
+                  $sig = if (Test-Path -LiteralPath $path) { Get-DllSignature $path } else { $null }
+                  $isSigned = ($sig -and $sig.Valid)
+                  if ($path -match '(?i)\\(Temp|Downloads|Desktop|AppData)\\') { $reason = "Known vulnerable BYOVD driver '$fileName' loaded from a user/temporary directory" }
+                  elseif ($fileName -match $CheatDriverRegex) { $reason = "Suspicious cheat/spoofer kernel driver name '$fileName' loaded" }
+                  elseif (-not ($inTrustedDir -and $isSigned) -and $sig -and (-not $sig.Valid)) { $reason = "Unsigned kernel driver '$fileName' active in Ring-0 (signature: $($sig.Status))" }
         } elseif ($fileName -match $CheatDriverRegex) {
             $reason = "Suspicious cheat/spoofer kernel driver name '$fileName' loaded"
         } elseif ($path -match '(?i)\\(Temp|Downloads|Desktop|AppData)\\') {
