@@ -21,4 +21,5 @@ We want every player to feel **100% safe and confident** before running this too
 2. Open **Windows PowerShell (64-bit)** as **Administrator** (not Command Prompt).
 3. Paste and run:
 ```powershell
-irm "[https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1](https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1)" | iex
+irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1" | iex
+```
