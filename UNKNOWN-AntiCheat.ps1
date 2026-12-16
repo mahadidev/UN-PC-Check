@@ -123,7 +123,7 @@ $BamIgnorePatterns = @(
     'python-\d+\.\d+\.\d+(-amd64)?\.exe',
     # MSI Center (self-updating Store app / extractor)
     'MSI Center\.exe',
-    'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL',
+    'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL', 'AppData\\Local\\Discord\\app-',
     # WiX / Burn temp extractor folders: \{GUID}\.cr\  \{GUID}\.be\  \{GUID}\.ba\
     '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
 )
