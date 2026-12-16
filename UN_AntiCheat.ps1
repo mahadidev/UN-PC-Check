@@ -44,6 +44,8 @@ $UnsignedAllowList = @(
     'C:\Program Files\BlueStacks_msi2',
     'C:\Program Files\BlueStacks_msi5',
     'C:\Program Files\MSI App Player',
+    'C:\ProgramData\BlueStacks\',
+    'C:\ProgramData\BlueStacks_',
     'C:\LDPlayer',
     'C:\Program Files\LDPlayer',
     'C:\Program Files\Microvirt',
@@ -92,6 +94,7 @@ $DllWindowsWritableSubdirs = @(
 
 $DllEmulatorPrefixes = @(
     'C:\Program Files\BlueStacks',
+    'C:\ProgramData\BlueStacks',
     'C:\Program Files\MSI App Player',
     'C:\LDPlayer',
     'C:\Program Files\LDPlayer',
