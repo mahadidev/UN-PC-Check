@@ -46,7 +46,8 @@ $UnsignedAllowList = @(
     'C:\Program Files\MSI App Player',
     'C:\LDPlayer',
     'C:\Program Files\LDPlayer',
-    'C:\Program Files\Microvirt'
+    'C:\Program Files\Microvirt',
+    '*\AppData\Local\Medal\'
 )
 
 $TrustWindowsApps             = $true
@@ -1269,7 +1270,7 @@ function Show-PostMatchReport($Integrity) {
 # 9. START THE MATCH WATCHDOG AUTOMATICALLY
 # ---------------------------------------------------------------
 $alerted = @{}
-foreach ($s in ($preHandles + $preOverlays + $preDll + $preDrivers)) { $alerted[$s.Key] = $true }
+foreach ($s in ($preHandles + $preOverlays + $preDll)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
 
 $initEmus           = @(Get-RunningEmulators)
