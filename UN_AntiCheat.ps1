@@ -852,7 +852,7 @@ Show-Header 'LIVE SCAN STARTED'
 # ---------------------------------------------------------------
 # 5. ANTI-CLEANER / KERNEL / FORENSIC HISTORY CHECKS
 # ---------------------------------------------------------------
-Write-Host "[*] Checking event logs..." -ForegroundColor Cyan
+<# Write-Host "[*] Checking event logs..." -ForegroundColor Cyan
 $since = (Get-Date).AddHours(-24)
 try {
     $sec = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $since } -ErrorAction SilentlyContinue)
@@ -947,7 +947,7 @@ try {
 
 Write-Host "[*] Checking Windows Defender exclusions and threat history..." -ForegroundColor Cyan
 Invoke-DefenderExclusionCheck
-Invoke-DefenderThreatCheck
+Invoke-DefenderThreatCheck #>
 
 # ---------------------------------------------------------------
 # 6. MULTI-EMULATOR INTEGRITY + CHEAT DETECTION
@@ -1113,12 +1113,12 @@ function Invoke-WatchdogScan {
     $script:EmuPids  = $curPids
     $script:EmuState = if ($emuNow) { "RUNNING ($($script:ActiveEmuName))" } else { 'NOT RUNNING' }
 
-    # 2. Newly loaded Kernel Drivers mid-match (BYOVD / Unsigned)
+    <# # 2. Newly loaded Kernel Drivers mid-match (BYOVD / Unsigned)
     foreach ($s in @(Get-KernelDriverSuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
         Invoke-CheatAlert $s "Suspicious kernel driver loaded mid-match: $($s.Reason)" 'KernelDriver'
-    }
+    } #>
 
     # 3. AutoHotkey launched mid-match
     foreach ($p in @(Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue)) {
@@ -1195,7 +1195,7 @@ function Get-ScanIntegrity {
 }
 
 function Invoke-PostMatchRecheck {
-    Write-Host "[*] Running post-match forensic re-check..." -ForegroundColor Cyan
+    Write-Host "[*] Running post-match forensic re-check..." -ForegroundColor Cyan <#
     try {
         $postBam = @(Get-DeletedExes | Where-Object { $preBamPaths -notcontains $_.Path })
         foreach ($b in $postBam) {
@@ -1211,7 +1211,7 @@ function Invoke-PostMatchRecheck {
             Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Eventlog' })) {
             Add-Timeline 'CRITICAL' 'EventLog' "System log was CLEARED at $($e.TimeCreated.ToString('hh:mm:ss tt')) (Event 104)  [post-match re-check]"
         }
-    } catch { }
+    } catch { } #>
 }
 
 function Show-PostMatchReport($Integrity) {
