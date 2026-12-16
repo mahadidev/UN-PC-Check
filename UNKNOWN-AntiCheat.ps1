@@ -1,163 +1,109 @@
 <#
 =====================================================================
- FF-AntiCheat.ps1  (v3.6 - OFFLINE / AUTO-START WATCHDOG)
- For: BlueStacks / MSI App Player Free Fire tournaments
+ UNKNOWN-AntiCheat.ps1  (v4.0 - KERNEL AUDIT & MULTI-EMULATOR WATCHDOG)
+ For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
  [OFFLINE MODE] Zero data leaves your PC. All results are displayed
  locally for live moderator review.
 
- FLOW
-   1. The scan starts immediately (no typing, no prompts) and the
-      PRE-MATCH result is printed on screen for moderators.
-   2. The watchdog starts AUTOMATICALLY right below the pre-match result.
-      MatchStartTime is set at that moment.
-   3. Minimize this window and play. The watchdog keeps scanning and
-      records everything in an in-memory timeline.
-   4. After the match: restore this window, press 'Q'.
-      -> COMPACT POST-MATCH REPORT is displayed for moderators
-         (same SESSION code as pre-match), including the EXACT list of
-         any WARNING / CRITICAL findings from the pre-match scan.
-
- v3.6 CHANGES (Windows Defender exclusions + threat history, pre-match)
-   - Defender path / process EXCLUSIONS pointing to user folders, .exe
-     files or tool folders -> [WARNING - YELLOW] (+25), exact path shown.
-   - Defender THREAT DETECTIONS from the last 48 hours ->
-     [WARNING - YELLOW] (+25) with threat name, time and resource path.
-   - If Defender data cannot be read, an [INFO] line says NOT VERIFIED.
-   - Clearing Event Logs does not by itself remove these, but they are
-     NOT tamper-proof. An empty result is not proof of a clean PC.
-
- v3.5 FEATURES (all kept)
-   - LOADED DLL MODULE INSPECTION on HD-Player.exe (pre-match and every
-     watchdog cycle) for injected and graphics-proxy DLLs.
-   - Cached signature results; optional SHA-256 allow-list.
-
- v3.4 FEATURES (all kept)
-   - PREFETCH disabled -> [INFO] only, wipe checks skipped.
-   - USN JOURNAL: creation dates older than 2 hours are ignored.
-   - Kernel Test-Signing -> [CRITICAL - RED] (+60).
-   - Secure Boot / Legacy BIOS -> [INFO] only (0 points).
-   - POST-MATCH REPORT prints the exact pre-match findings.
-
- STILL DETECTED
-   - AutoHotkey (running pre-match or launched mid-match)
-   - Foreign VM_READ / VM_WRITE handles on HD-Player.exe
-   - Unsigned click-through topmost overlay windows
-   - BlueStacks root / ADB flags and UserScripts macros
-   - Event log clears, Prefetch wipe, self-deleted executables, USN reset
-   - Scan Continuity (watchdog suspended / frozen / scans missing)
-
- WHAT THIS SCRIPT READS (and nothing else):
-   - Windows Event Log: only IDs 1102 / 104
-   - C:\Windows\Prefetch: file names/dates only
-   - Prefetch registry setting + SysMain service state
-   - BAM registry key: paths + timestamps of recently run .exe files
-   - fsutil USN journal metadata
-   - Boot options (test-signing flag), Confirm-SecureBootUEFI
-   - Windows Defender exclusion lists (paths, processes) and detection
-     history (threat name, time, affected resource)
-   - BlueStacks bluestacks.conf (only root / ADB flags are examined)
-   - BlueStacks UserScripts folder: file NAMES only
-   - Running process list, file signatures, window styles, handle table
-   - Loaded-module list of HD-Player.exe
-   - Installed Store package locations (paths only)
-
- WHAT IT NEVER TOUCHES:
-   - Document contents, browser data, passwords, photos, chats
-   - Nothing is installed. No script output is written to disk.
-   - No HTTP requests, no webhooks, no network code of any kind.
-   - Defender settings are only read, never changed.
-
- MODERATOR TIP: Note the SESSION code shown during the pre-match scan.
- The POST-MATCH report must show the SAME code. A different code means
- the script was closed and restarted during the match.
+ v4.0 UPGRADES
+   - KERNEL DRIVER & BYOVD AUDIT: Scans loaded kernel drivers (.sys)
+     for known vulnerable BYOVD drivers (used to bypass Driver Signature
+     Enforcement), unsigned drivers, and drivers loaded from user/temp paths.
+   - MULTI-EMULATOR ENGINE: Supports BlueStacks 5/MSI (HD-Player),
+     BlueStacks 4 (Bluestacks), LDPlayer (dnplayer), MEmu (MEmuHeadless),
+     and SmartGaGa (AndroidProcess).
+   - LDPLAYER & BLUESTACKS CONFIG CHECK: Audits Root & ADB status across
+     both BlueStacks and LDPlayer config files.
+   - BRANDING SYNC: Unified UNKNOWN-AntiCheat branding.
 =====================================================================
 #>
 
 # ---------------------------------------------------------------
-# CONFIGURATION  (organizers edit this section)
+# CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
 $WatchdogSeconds     = 10     # Mid-match scan interval
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
-$PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this (only checked when Prefetch is enabled)
-$UsnRecentHrs        = 2      # USN journal is flagged only if (re)created within this many hours
-$MaskUserNames       = $true  # Show C:\Users\<user>\... instead of the real Windows user name
+$PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
+$UsnRecentHrs        = 2      # USN journal flagged if recreated within this many hours
+$MaskUserNames       = $true  # Show C:\Users\<user>\... instead of real Windows user name
 $DefenderLookbackHrs = 48     # How far back to report Defender detections
+
+# Target Emulator Processes (without .exe)
+$TargetEmulators     = @('HD-Player', 'Bluestacks', 'dnplayer', 'MEmuHeadless', 'AndroidProcess')
 
 # Scan Integrity Check
 $ScanTolerance       = 0.80   # Completed scans must be >= 80% of expected scans
-$StallThresholdSec   = 30     # A gap longer than this between loop ticks = frozen/suspended
+$StallThresholdSec   = 30     # Gap longer than this = frozen/suspended
 
-# Unsigned files under these path prefixes are tolerated by the overlay / handle-owner checks.
-$UnsignedAllowList = @('C:\Program Files\BlueStacks', 'C:\Program Files\BlueStacks_nxt', 'C:\Program Files\BlueStacks_msi2', 'C:\Program Files\MSI App Player')
+# Unsigned files under these path prefixes are tolerated by overlay / handle checks
+$UnsignedAllowList = @(
+    'C:\Program Files\BlueStacks',
+    'C:\Program Files\BlueStacks_nxt',
+    'C:\Program Files\BlueStacks_msi2',
+    'C:\Program Files\BlueStacks_msi5',
+    'C:\Program Files\MSI App Player',
+    'C:\LDPlayer',
+    'C:\Program Files\LDPlayer',
+    'C:\Program Files\Microvirt'
+)
 
-# Windows Store / UWP apps are signed at the PACKAGE level, not per file.
 $TrustWindowsApps             = $true
 $WindowsAppsRequireRegistered = $true
 
-# Deleted BAM entries matching any of these patterns are ignored (self-deleting installers/updaters).
+# Deleted BAM entries matching any of these patterns are ignored
 $BamIgnorePatterns = @(
-    # Generic updaters / installers
     'MicrosoftEdgeUpdate', 'GoogleUpdate', 'Update\.exe', 'squirrel', 'setup', 'install', 'unins',
     'chrome_installer', 'OneDriveSetup', 'dismhost', 'MpCmdRun',
-    # Visual C++ redistributable bootstrappers
-    'VC_redist\.(x86|x64)\.exe',
-    # WiX Burn standard bootstrapper application
-    'wixstdba\.exe',
-    # Python installers
-    'python-\d+\.\d+\.\d+(-amd64)?\.exe',
-    # MSI Center (self-updating Store app / extractor)
-    'MSI Center\.exe',
-    'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL', 'AppData\\Local\\Discord\\app-',
-    # WiX / Burn temp extractor folders
-    '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
+    'VC_redist\.(x86|x64)\.exe', 'wixstdba\.exe', 'python-\d+\.\d+\.\d+(-amd64)?\.exe',
+    'MSI Center\.exe', 'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL',
+    'AppData\\Local\\Discord\\app-', '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
 )
 $BamIgnoreRegex = '(?i)(' + ($BamIgnorePatterns -join '|') + ')'
 
 # Defender exclusion rules
-# Platform folders are ignored ONLY in standard locations (drive root, Program Files, ProgramData),
-# so a folder merely named "Steam" on the Desktop is still reported.
-$DefenderPlatformRegex   = '(?i)^[A-Z]:\\((Program Files( \(x86\))?|ProgramData)\\)?(BlueStacks[^\\]*|MSI App Player|Steam|SteamLibrary|Epic Games|Riot Games)(\\|$)'
+$DefenderPlatformRegex   = '(?i)^[A-Z]:\\((Program Files( \(x86\))?|ProgramData)\\)?(BlueStacks[^\\]*|MSI App Player|LDPlayer[^\\]*|Microvirt|Steam|SteamLibrary|Epic Games|Riot Games)(\\|$)'
 $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|$)'
 $DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spoof|panel)'
 
-# Processes allowed to hold memory handles to HD-Player.exe.
-$TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*)$'
+# Processes allowed to hold memory handles to Emulator processes
+$TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*|dnplayer|LdVBoxHeadless|LdVBoxSVC|MEmu.*|VBoxSVC)$'
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam)$'
-# NOTE: a name match alone is NOT enough. See Test-TrustedHandleOwner.
+
+# ---------------------------------------------------------------
+# KERNEL DRIVER & BYOVD INSPECTION SETTINGS
+# ---------------------------------------------------------------
+# Known vulnerable drivers commonly abused by kernel cheats (BYOVD)
+$ByovdDriverRegex = '(?i)^(iqvw64e|iqvw64|dbutil_2_3|ene|zam64|zamguard64|gdrv|rtcore64|atszio64|cpuz141|msio64|winring0x64|phymemx64|asio|hw|glckio2|ntiolib_x64)\.sys$'
+$CheatDriverRegex = '(?i)(cheat|hack|bypass|spoofer|kdmapper|drvmap|vanguard_bypass|aimbot)'
 
 # ---------------------------------------------------------------
 # LOADED-DLL INSPECTION SETTINGS
 # ---------------------------------------------------------------
-# Folders whose modules are NOT inspected at all (the "trusted" zone).
-$DllSystemRoots = @('C:\Windows\', 'C:\Program Files\Common Files\', (($env:SystemRoot).TrimEnd('\') + '\'))
-
-# Folders under C:\Windows\ that a normal user / process can write to.
 $DllWinRoot = (($env:SystemRoot).TrimEnd('\') + '\')
+$DllSystemRoots = @('C:\Windows\', 'C:\Program Files\Common Files\', $DllWinRoot)
 $DllWindowsWritableSubdirs = @(
     'Temp\', 'Tasks\', 'tracing\', 'ServiceProfiles\', 'Registration\CRMLog\',
     'System32\spool\drivers\color\', 'System32\Tasks\', 'SysWOW64\Tasks\',
     'debug\WIA\', 'System32\FxsTmp\', 'System32\com\dmp\'
 ) | ForEach-Object { $DllWinRoot + $_ }
 
-# Emulator install folders (PREFIX match).
-$DllEmulatorPrefixes = @('C:\Program Files\BlueStacks', 'C:\Program Files\MSI App Player')
+$DllEmulatorPrefixes = @(
+    'C:\Program Files\BlueStacks',
+    'C:\Program Files\MSI App Player',
+    'C:\LDPlayer',
+    'C:\Program Files\LDPlayer',
+    'C:\Program Files\Microvirt'
+)
 
 $TrustSignedInstallDir = $true
-$EmulatorSignerRegex   = '(?i)(BlueStack|MICRO-STAR|\bMSI\b)'
+$EmulatorSignerRegex   = '(?i)(BlueStack|MICRO-STAR|\bMSI\b|XuanZhi|LDPlayer|Microvirt)'
 
-# Graphics proxy DLL names.
 $GraphicsProxyRegex  = '(?i)^(opengl32|d3d11|d3d9|dxgi|glew32)\.dll$'
 $GraphicsSignerRegex = '(?i)(Microsoft|BlueStack|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b)'
-
-# Known hook / cheat DLL file names.
-$KnownCheatDllRegex = '(?i)(cheat|chams|wall[-_ ]?hack|aim[-_ ]?bot|injector|inject[-_]?dll)'
-
-# SHA-256 allow-list for DLLs the organizers have verified.
-$KnownGoodDllHashes = @(
-    # 'PASTE-SHA256-HERE'
-)
+$KnownCheatDllRegex  = '(?i)(cheat|chams|wall[-_ ]?hack|aim[-_ ]?bot|injector|inject[-_]?dll)'
+$KnownGoodDllHashes  = @()
 
 # ---------------------------------------------------------------
 # SCORING WEIGHTS
@@ -171,10 +117,11 @@ $W = @{
     UsnInactive       = 35
     UsnRecent         = 30
     TestSigning       = 60
+    KernelDriver      = 75
     DefenderExclusion = 25
     DefenderThreat    = 25
-    BsRoot            = 60
-    BsAdb             = 35
+    EmuRoot           = 60
+    EmuAdb            = 35
     VmHandle          = 70
     InjectedDll       = 80
     AutoHotkey        = 25
@@ -205,13 +152,12 @@ $script:ScriptStartTime = Get-Date
 
 Clear-Host
 Write-Host ('=' * 80) -ForegroundColor Green
-Write-Host " [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally for live moderator review." -ForegroundColor Green
+Write-Host " [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally." -ForegroundColor Green
 Write-Host ('=' * 80) -ForegroundColor Green
 Write-Host ""
 
 # ---------------------------------------------------------------
-# 1. NATIVE HELPERS (embedded C#, fully visible, no network code)
-#    If you edit this block, close and reopen PowerShell before re-running.
+# 1. NATIVE HELPERS (Embedded C# - Handles, Overlays, Drivers)
 # ---------------------------------------------------------------
 if (-not ('AcNative' -as [type])) {
 Add-Type -TypeDefinition @'
@@ -231,6 +177,11 @@ public static class AcNative
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern uint QueryDosDevice(string dev, StringBuilder buf, int max);
 
+    [DllImport("psapi.dll", SetLastError = true)]
+    static extern bool EnumDeviceDrivers([Out] IntPtr[] lpImageBase, uint cb, out uint lpcbNeeded);
+    [DllImport("psapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern uint GetDeviceDriverFileName(IntPtr ImageBase, StringBuilder lpFilename, uint nSize);
+
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
@@ -238,20 +189,16 @@ public static class AcNative
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
 
-    // QuickEdit protection: a click in the console would otherwise pause the script.
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern IntPtr GetStdHandle(int nStdHandle);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool GetConsoleMode(IntPtr h, out uint mode);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetConsoleMode(IntPtr h, uint mode);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetStdHandle(int nStdHandle);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetConsoleMode(IntPtr h, out uint mode);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetConsoleMode(IntPtr h, uint mode);
 
     static uint _origMode;
     static bool _haveOrig;
 
     public static bool DisableQuickEdit()
     {
-        IntPtr h = GetStdHandle(-10);                       // STD_INPUT_HANDLE
+        IntPtr h = GetStdHandle(-10);
         if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
         uint mode;
         if (!GetConsoleMode(h, out mode)) return false;
@@ -277,19 +224,38 @@ public static class AcNative
         return SetConsoleMode(h, _origMode);
     }
 
-    // Maps "C:" -> "\Device\HarddiskVolume3" (used to decode BAM paths)
     public static string DosDevice(string drive)
     {
         var sb = new StringBuilder(512);
         return QueryDosDevice(drive, sb, sb.Capacity) > 0 ? sb.ToString() : null;
     }
 
-    // Returns PIDs (other than us / the target) that hold a handle to targetPid
-    // with PROCESS_VM_READ (0x10) or PROCESS_VM_WRITE (0x20).
+    // Enumerates all currently loaded kernel-mode drivers (.sys)
+    public static string[] GetLoadedKernelDrivers()
+    {
+        uint needed;
+        if (!EnumDeviceDrivers(null, 0, out needed) || needed == 0) return new string[0];
+        int count = (int)(needed / (uint)IntPtr.Size);
+        IntPtr[] bases = new IntPtr[count];
+        if (!EnumDeviceDrivers(bases, needed, out needed)) return new string[0];
+        var list = new List<string>();
+        var sb = new StringBuilder(1024);
+        for (int i = 0; i < count; i++)
+        {
+            if (bases[i] == IntPtr.Zero) continue;
+            sb.Clear();
+            if (GetDeviceDriverFileName(bases[i], sb, (uint)sb.Capacity) > 0)
+            {
+                list.Add(sb.ToString());
+            }
+        }
+        return list.ToArray();
+    }
+
     public static int[] FindVmHandleOwners(int targetPid)
     {
         var owners = new HashSet<int>();
-        IntPtr mine = OpenProcess(0x1000 /*QUERY_LIMITED*/, false, targetPid);
+        IntPtr mine = OpenProcess(0x1000, false, targetPid);
         if (mine == IntPtr.Zero) return new int[0];
         int ourPid = System.Diagnostics.Process.GetCurrentProcess().Id;
         int size = 0x200000;
@@ -297,7 +263,6 @@ public static class AcNative
         try
         {
             int ret, st;
-            // 64 = SystemExtendedHandleInformation, 0xC0000004 = length mismatch
             while ((st = NtQuerySystemInformation(64, buf, size, out ret)) == unchecked((int)0xC0000004))
             {
                 Marshal.FreeHGlobal(buf);
@@ -307,9 +272,8 @@ public static class AcNative
             if (st != 0) return new int[0];
 
             long count = Marshal.ReadIntPtr(buf).ToInt64();
-            const int header = 16, entry = 40; // x64 layout
+            const int header = 16, entry = 40;
             IntPtr obj = IntPtr.Zero;
-
             for (long i = 0; i < count; i++)
             {
                 int b = header + (int)(i * entry);
@@ -329,10 +293,11 @@ public static class AcNative
             }
         }
         finally { Marshal.FreeHGlobal(buf); CloseHandle(mine); }
-        var res = new int[owners.Count]; owners.CopyTo(res); return res;
+        var res = new int[owners.Count];
+        owners.CopyTo(res);
+        return res;
     }
 
-    // Returns PIDs owning visible, topmost, layered, click-through windows.
     public static int[] FindClickThroughOverlays()
     {
         var pids = new HashSet<int>();
@@ -343,11 +308,15 @@ public static class AcNative
             const long TOPMOST = 0x8, TRANSPARENT = 0x20, LAYERED = 0x80000;
             if ((ex & TOPMOST) != 0 && (ex & LAYERED) != 0 && (ex & TRANSPARENT) != 0)
             {
-                uint pid; GetWindowThreadProcessId(h, out pid); pids.Add((int)pid);
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                pids.Add((int)pid);
             }
             return true;
         }, IntPtr.Zero);
-        var res = new int[pids.Count]; pids.CopyTo(res); return res;
+        var res = new int[pids.Count];
+        pids.CopyTo(res);
+        return res;
     }
 }
 '@
@@ -364,30 +333,29 @@ Write-Host ""
 # ---------------------------------------------------------------
 # 2. STATE, TIMELINE + UTILITY FUNCTIONS
 # ---------------------------------------------------------------
-$script:Findings              = New-Object System.Collections.ArrayList
-$script:SigCache              = @{}
-$script:AlertCount            = 0
-$script:TimelineLog           = New-Object System.Collections.ArrayList
-$script:MatchStartTime        = $null
-$script:MatchEndTime          = $null
-$script:TotalWatchdogScans    = 0
-$script:HdPlayerInterruptions = 0
-$script:StallEvents           = 0
-$script:StallSeconds          = 0
-$script:HdPids                = @()
-$script:HdEverSeen            = $false
-$script:HdState               = 'WAITING'
-$script:LastTick              = Get-Date
-$script:PreMatchTime          = $null
-$script:PreMatchFlagged       = @()
-
-$script:DllSigCache   = @{}
-$script:DllEnumState  = 'NONE'  # NONE | OK | FAILED
-$script:DllFailStreak = 0
-
-$script:WindowsAppsRoot = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
-$script:AppxRoots       = $null
-$script:AppxLoaded      = $false
+$script:Findings           = New-Object System.Collections.ArrayList
+$script:SigCache           = @{}
+$script:AlertCount         = 0
+$script:TimelineLog        = New-Object System.Collections.ArrayList
+$script:MatchStartTime     = $null
+$script:MatchEndTime       = $null
+$script:TotalWatchdogScans = 0
+$script:EmuInterruptions   = 0
+$script:StallEvents        = 0
+$script:StallSeconds       = 0
+$script:EmuPids            = @()
+$script:EmuEverSeen        = $false
+$script:EmuState           = 'WAITING'
+$script:ActiveEmuName      = 'None'
+$script:LastTick           = Get-Date
+$script:PreMatchTime       = $null
+$script:PreMatchFlagged    = @()
+$script:DllSigCache        = @{}
+$script:DllEnumState       = 'NONE'
+$script:DllFailStreak      = 0
+$script:WindowsAppsRoot    = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
+$script:AppxRoots          = $null
+$script:AppxLoaded         = $false
 
 function Get-Now { (Get-Date).ToString('yyyy-MM-dd hh:mm:ss tt') }
 
@@ -397,7 +365,11 @@ function Format-Span([TimeSpan]$ts) {
 
 function Add-Timeline([string]$Level, [string]$Category, [string]$Message) {
     [void]$script:TimelineLog.Add([pscustomobject]@{
-        Time = (Get-Date); Level = $Level; Category = $Category; Message = $Message })
+        Time     = (Get-Date)
+        Level    = $Level
+        Category = $Category
+        Message  = $Message
+    })
 }
 
 function Hide-User([string]$Path) {
@@ -409,25 +381,38 @@ function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WA
 
 function Add-Finding([string]$Category, [string]$Detail, [int]$Points, [string[]]$Items = @(), [string]$Level = '') {
     if (-not $Level) { $Level = if ($Points -le 0) { 'INFO' } else { Get-Level $Points } }
-    [void]$script:Findings.Add([pscustomobject]@{ Category = $Category; Detail = $Detail; Points = $Points; Items = $Items; Level = $Level })
+    [void]$script:Findings.Add([pscustomobject]@{
+        Category = $Category
+        Detail   = $Detail
+        Points   = $Points
+        Items    = $Items
+        Level    = $Level
+    })
+}
+
+function Get-RunningEmulators {
+    $list = @()
+    foreach ($name in $TargetEmulators) {
+        $procs = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
+        if ($procs.Count -gt 0) { $list += $procs }
+    }
+    return $list
 }
 
 function Test-WindowsAppsPath([string]$Path) {
     if (-not $Path) { return $false }
     if (-not $Path.StartsWith($script:WindowsAppsRoot, [StringComparison]::OrdinalIgnoreCase)) { return $false }
     if (-not $WindowsAppsRequireRegistered) { return $true }
-
     if (-not $script:AppxLoaded) {
         $script:AppxLoaded = $true
         try {
             $roots = @(Get-AppxPackage -AllUsers -ErrorAction Stop |
-                       Where-Object { $_.InstallLocation } |
-                       ForEach-Object { $_.InstallLocation.TrimEnd('\') + '\' })
+                Where-Object { $_.InstallLocation } |
+                ForEach-Object { $_.InstallLocation.TrimEnd('\') + '\' })
             if ($roots.Count -gt 0) { $script:AppxRoots = $roots }
         } catch { }
     }
     if (-not $script:AppxRoots) { return $true }
-
     foreach ($r in $script:AppxRoots) {
         if ($Path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
@@ -464,8 +449,8 @@ function Write-Badge([string]$Level, [string]$Text, [string[]]$Items = @(), [swi
 
 function Write-TimelineLine($e) {
     switch ($e.Level) {
-        'CRITICAL' { $tag = '[CRITICAL - RED]';   $bg = 'Red';    $fg = 'White'; $tc = 'Red' }
-        'WARNING'  { $tag = '[WARNING - YELLOW]'; $bg = 'Yellow'; $fg = 'Black'; $tc = 'Yellow' }
+        'CRITICAL' { $tag = '[CRITICAL - RED]';   $bg = 'Red';      $fg = 'White'; $tc = 'Red' }
+        'WARNING'  { $tag = '[WARNING - YELLOW]'; $bg = 'Yellow';   $fg = 'Black'; $tc = 'Yellow' }
         default    { $tag = '[INFO]';             $bg = 'DarkGray'; $fg = 'White'; $tc = 'Gray' }
     }
     Write-Host (' ' + $e.Time.ToString('hh:mm:ss tt') + ' ') -NoNewline -ForegroundColor White
@@ -477,7 +462,7 @@ function Show-Header([string]$Title) {
     $bar = '=' * 80
     Write-Host ''
     Write-Host $bar -ForegroundColor Cyan
-    Write-Host "  FF-ANTICHEAT  |  $Title" -ForegroundColor White
+    Write-Host "  UNKNOWN-ANTICHEAT v4.0  |  $Title" -ForegroundColor White
     Write-Host $bar -ForegroundColor Cyan
     Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor Yellow
     Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor Yellow
@@ -528,12 +513,56 @@ function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
         "PROCESS : $($S.Name) (PID $($S.ProcId))",
         "PATH    : $pathShown",
         "SHA-256 : $hash",
-        "DETAIL  : $($S.Detail)")
+        "DETAIL  : $($S.Detail)"
+    )
 }
 
 # ---------------------------------------------------------------
-# 3. REUSABLE DETECTION FUNCTIONS
+# 3. REUSABLE DETECTION FUNCTIONS (Kernel, Handles, Overlays, DLLs)
 # ---------------------------------------------------------------
+function Resolve-KernelPath([string]$RawPath) {
+    if (-not $RawPath) { return $null }
+    $p = $RawPath
+    if ($p -match '^\\\?\?\\([A-Z]:\\.+)$') { return $Matches[1] }
+    if ($p -match '^\\SystemRoot\\(.+)$')   { return (Join-Path $env:SystemRoot $Matches[1]) }
+    if ($p -match '^system32\\(.+)$')       { return (Join-Path $env:SystemRoot "System32\$($Matches[1])") }
+    return $p
+}
+
+function Get-KernelDriverSuspects {
+    $out = @()
+    $rawDrivers = [AcNative]::GetLoadedKernelDrivers()
+    foreach ($raw in $rawDrivers) {
+        $path = Resolve-KernelPath $raw
+        if (-not $path) { continue }
+        $fileName = [System.IO.Path]::GetFileName($path)
+        $reason = $null
+        if ($fileName -match $ByovdDriverRegex) {
+            $reason = "Known vulnerable BYOVD driver '$fileName' loaded in kernel (commonly used to map unsigned cheat drivers)"
+        } elseif ($fileName -match $CheatDriverRegex) {
+            $reason = "Suspicious cheat/spoofer kernel driver name '$fileName' loaded"
+        } elseif ($path -match '(?i)\\(Temp|Downloads|Desktop|AppData)\\') {
+            $reason = "Kernel driver '$fileName' loaded from a user/temporary directory"
+        } elseif (Test-Path -LiteralPath $path) {
+            $sig = Get-DllSignature $path
+            if (-not $sig.Valid) {
+                $reason = "Unsigned kernel driver '$fileName' active in Ring-0 (signature: $($sig.Status))"
+            }
+        }
+        if ($reason) {
+            $out += [pscustomobject]@{
+                Key    = "drv:$($path.ToLowerInvariant())"
+                Name   = "$fileName [Kernel Driver]"
+                ProcId = 4
+                Path   = $path
+                Reason = $reason
+                Detail = "Kernel Path: $(Hide-User $path)"
+            }
+        }
+    }
+    return $out
+}
+
 function Test-TrustedHandleOwner($Proc, [string]$Path) {
     $name = $Proc.ProcessName
     $nameMatches = ($name -match $TrustedSystemRegex) -or ($name -match $TrustedRecorderRegex)
@@ -544,7 +573,7 @@ function Test-TrustedHandleOwner($Proc, [string]$Path) {
 
 function Get-HandleSuspects {
     $out = @()
-    foreach ($h in @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
+    foreach ($h in (Get-RunningEmulators)) {
         foreach ($ownerPid in [AcNative]::FindVmHandleOwners($h.Id)) {
             $op = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
             if (-not $op) { continue }
@@ -556,7 +585,7 @@ function Get-HandleSuspects {
                 Name   = $op.ProcessName
                 ProcId = $op.Id
                 Path   = $opPath
-                Detail = "'$($op.ProcessName)' (PID $($op.Id)) holds VM_READ/VM_WRITE handle to HD-Player.exe (PID $($h.Id))"
+                Detail = "'$($op.ProcessName)' (PID $($op.Id)) holds VM_READ/VM_WRITE handle to $($h.ProcessName).exe (PID $($h.Id))"
             }
         }
     }
@@ -585,6 +614,7 @@ function Get-OverlaySuspects {
 }
 
 # --- Loaded-DLL inspection ---
+
 function Get-DllSignature([string]$Path) {
     $fi = $null
     try { $fi = New-Object System.IO.FileInfo($Path) } catch { }
@@ -593,7 +623,6 @@ function Get-DllSignature([string]$Path) {
     }
     $key = '{0}|{1}|{2}' -f $Path.ToLowerInvariant(), $fi.Length, $fi.LastWriteTimeUtc.Ticks
     if ($script:DllSigCache.ContainsKey($key)) { return $script:DllSigCache[$key] }
-
     $status = 'UnknownError'; $signer = ''
     if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
         $status = 'Valid'; $signer = 'Windows Store package'
@@ -626,7 +655,7 @@ function Get-EmulatorDir([string]$ExePath) {
     return $null
 }
 
-function Get-DllZone([string]$Path, [string]$HdDir) {
+function Get-DllZone([string]$Path, [string]$EmuDir) {
     foreach ($w in $DllWindowsWritableSubdirs) {
         if ($Path.StartsWith($w, [StringComparison]::OrdinalIgnoreCase)) { return 'Other' }
     }
@@ -636,65 +665,56 @@ function Get-DllZone([string]$Path, [string]$HdDir) {
     foreach ($p in $DllEmulatorPrefixes) {
         if ($Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) -and $Path.IndexOf([char]'\', $p.Length) -ge 0) { return 'Emulator' }
     }
-    if ($HdDir -and $Path.StartsWith($HdDir, [StringComparison]::OrdinalIgnoreCase)) { return 'Emulator' }
+    if ($EmuDir -and $Path.StartsWith($EmuDir, [StringComparison]::OrdinalIgnoreCase)) { return 'Emulator' }
     return 'Other'
 }
 
 function Get-DllSuspects {
     $out = @()
     $anyRunning = $false; $anyFail = $false
-
-    foreach ($hd in @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
+    foreach ($emu in (Get-RunningEmulators)) {
         $anyRunning = $true
         $mods = $null
-        try { $mods = @($hd.Modules) } catch { $anyFail = $true; continue }
+        try { $mods = @($emu.Modules) } catch { $anyFail = $true; continue }
         if (-not $mods -or $mods.Count -eq 0) { $anyFail = $true; continue }
-
-        $exePath = $null; try { $exePath = $hd.MainModule.FileName } catch { }
-        $hdDir = Get-EmulatorDir $exePath
-
+        $exePath = $null; try { $exePath = $emu.MainModule.FileName } catch { }
+        $emuDir = Get-EmulatorDir $exePath
         foreach ($m in $mods) {
             $path = $null; try { $path = $m.FileName } catch { continue }
             if (-not $path) { continue }
             if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
             if ($exePath -and ($path -ieq $exePath)) { continue }
-
-            $zone = Get-DllZone $path $hdDir
+            $zone = Get-DllZone $path $emuDir
             if ($zone -eq 'System') { continue }
-
             $dllName = [System.IO.Path]::GetFileName($path)
             $isProxy = ($dllName -match $GraphicsProxyRegex)
             $reason  = $null
             $sig     = $null
-
             if ($zone -eq 'Emulator') {
                 if (-not $isProxy) { continue }
                 $sig = Get-DllSignature $path
                 if (-not ($sig.Valid -and ($sig.Signer -match $GraphicsSignerRegex))) {
-                    $reason = "Graphics proxy DLL '$dllName' inside the emulator folder is NOT signed by Microsoft/BlueStacks/NVIDIA/AMD/Intel (signature: $($sig.Status))"
+                    $reason = "Graphics proxy DLL '$dllName' inside emulator folder is NOT signed by trusted GPU/Emulator vendor (signature: $($sig.Status))"
                 }
             } else {
                 $sig = Get-DllSignature $path
                 if ($dllName -match $KnownCheatDllRegex) {
-                    $reason = "Known hook/cheat DLL name '$dllName' loaded from outside the trusted folders (signature: $($sig.Status))"
+                    $reason = "Known hook/cheat DLL name '$dllName' loaded into $($emu.ProcessName).exe"
                 } elseif ($sig.Status -eq 'FileNotFound') {
-                    $reason = "Module '$dllName' loaded from outside the trusted folders but its file is missing on disk (cannot verify signature)"
+                    $reason = "Module '$dllName' loaded in $($emu.ProcessName).exe but missing on disk"
                 } elseif (-not $sig.Valid) {
                     $kind = if ($isProxy) { 'Graphics proxy DLL' } else { 'DLL' }
-                    $reason = "Unsigned $kind '$dllName' loaded from outside the trusted folders (signature: $($sig.Status))"
+                    $reason = "Unsigned $kind '$dllName' loaded into $($emu.ProcessName).exe (signature: $($sig.Status))"
                 }
             }
-
             if (-not $reason) { continue }
-
             $hash = Get-DllHash $path $sig
             if ($KnownGoodDllHashes -contains $hash) { continue }
-
             $signerShort = if ($sig.Signer) { $sig.Signer.Substring(0, [Math]::Min(80, $sig.Signer.Length)) } else { 'none' }
             $out += [pscustomobject]@{
-                Key    = "dll:$($path.ToLowerInvariant()):$($hd.Id)"
-                Name   = "$dllName [DLL inside HD-Player.exe]"
-                ProcId = $hd.Id
+                Key    = "dll:$($path.ToLowerInvariant()):$($emu.Id)"
+                Name   = "$dllName [DLL inside $($emu.ProcessName).exe]"
+                ProcId = $emu.Id
                 Path   = $path
                 Reason = $reason
                 Hash   = $hash
@@ -702,7 +722,6 @@ function Get-DllSuspects {
             }
         }
     }
-
     $script:DllEnumState = if (-not $anyRunning) { 'NONE' } elseif ($anyFail) { 'FAILED' } else { 'OK' }
     return $out
 }
@@ -715,8 +734,10 @@ function Get-DeletedExes {
             $dev = [AcNative]::DosDevice("$($d.Name):")
             if ($dev) { $devMap[$dev] = "$($d.Name):" }
         }
-        $bamRoots = @('HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings',
-                      'HKLM:\SYSTEM\CurrentControlSet\Services\bam\UserSettings')
+        $bamRoots = @(
+            'HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings',
+            'HKLM:\SYSTEM\CurrentControlSet\Services\bam\UserSettings'
+        )
         $cutoff = (Get-Date).AddHours(-$BamLookbackHrs)
         foreach ($root in $bamRoots) {
             if (-not (Test-Path $root)) { continue }
@@ -727,10 +748,10 @@ function Get-DeletedExes {
                     if ($bytes -isnot [byte[]] -or $bytes.Length -lt 8) { continue }
                     $ran = [DateTime]::FromFileTimeUtc([BitConverter]::ToInt64($bytes, 0)).ToLocalTime()
                     if ($ran -lt $cutoff) { continue }
-
                     $path = $name
-                    foreach ($k in $devMap.Keys) { if ($name.StartsWith($k + '\')) { $path = $devMap[$k] + $name.Substring($k.Length); break } }
-
+                    foreach ($k in $devMap.Keys) {
+                        if ($name.StartsWith($k + '\')) { $path = $devMap[$k] + $name.Substring($k.Length); break }
+                    }
                     if ($path -notmatch '(?i)\\(Temp|Downloads|AppData)\\') { continue }
                     if ($path -match $BamIgnoreRegex) { continue }
                     if (-not (Test-Path -LiteralPath $path)) {
@@ -744,7 +765,7 @@ function Get-DeletedExes {
 }
 
 # --- Windows Defender helpers ---
-# Masks the user name anywhere in a string (Defender resources can carry prefixes).
+
 function Format-DefenderText([string]$Text) {
     if ($Text -and $MaskUserNames) { return ($Text -replace '(?i)([A-Z]:\\Users\\)[^\\]+', '${1}<user>') }
     return $Text
@@ -756,7 +777,6 @@ function Test-RiskyExclusion([string]$Entry) {
     if ($p -match $DefenderUserFolderRegex) { return $true }
     if ($p -match '(?i)\.exe$')             { return $true }
     if ($p -match $DefenderToolNameRegex)   { return $true }
-    # Whole drives and custom folders are reported; vendor subfolders of Windows / Program Files are not.
     return ($p -notmatch '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\))\\.+')
 }
 
@@ -766,12 +786,10 @@ function Invoke-DefenderExclusionCheck {
         $entries = @()
         foreach ($x in @($mp.ExclusionPath))    { if ($x) { $entries += [pscustomobject]@{ Kind = 'Path';    Value = [string]$x } } }
         foreach ($x in @($mp.ExclusionProcess)) { if ($x) { $entries += [pscustomobject]@{ Kind = 'Process'; Value = [string]$x } } }
-
         if (@($entries | Where-Object { $_.Value -like 'N/A*' }).Count -gt 0) {
             Add-Finding 'DefenderExclusion' 'Exclusion list is hidden by Windows policy - NOT VERIFIED (0 points)' 0 -Level 'INFO'
             return
         }
-
         $risky = @(); $other = @()
         foreach ($e in $entries) {
             $line = "$($e.Kind) exclusion: $(Format-DefenderText $e.Value)"
@@ -793,16 +811,13 @@ function Invoke-DefenderThreatCheck {
     try {
         $cutoff = (Get-Date).AddHours(-$DefenderLookbackHrs)
         $recent = @(Get-MpThreatDetection -ErrorAction Stop |
-                    Where-Object { $_.InitialDetectionTime -and $_.InitialDetectionTime -ge $cutoff } |
-                    Sort-Object InitialDetectionTime -Descending)
+            Where-Object { $_.InitialDetectionTime -and $_.InitialDetectionTime -ge $cutoff } |
+            Sort-Object InitialDetectionTime -Descending)
         if ($recent.Count -eq 0) { return }
-
-        # Detection records carry only a ThreatID; names come from Get-MpThreat.
         $names = @{}
         try {
             foreach ($t in @(Get-MpThreat -ErrorAction Stop)) { $names[[string]$t.ThreatID] = $t.ThreatName }
         } catch { }
-
         $items = @()
         foreach ($d in $recent) {
             $name = $names[[string]$d.ThreatID]
@@ -811,7 +826,6 @@ function Invoke-DefenderThreatCheck {
             $resources = @($d.Resources | Where-Object { $_ })
             if ($resources.Count -eq 0) { $resources = @('(no resource path recorded)') }
             foreach ($r in $resources) {
-                # Drop the type prefix (file:_ etc.) and anything after '|' (download URLs).
                 $clean = (([string]$r) -replace '^[A-Za-z]+:_', '') -replace '\|.*$', ''
                 $items += "$name | $when | $(Format-DefenderText $clean)"
             }
@@ -824,14 +838,13 @@ function Invoke-DefenderThreatCheck {
 }
 
 # ---------------------------------------------------------------
-# 4. SESSION CODE  (no prompts - the scan starts immediately)
+# 4. SESSION CODE
 # ---------------------------------------------------------------
 $sessionCode = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 10000)
-
 Show-Header 'LIVE SCAN STARTED'
 
 # ---------------------------------------------------------------
-# 5. ANTI-CLEANER / FORENSIC HISTORY CHECKS
+# 5. ANTI-CLEANER / KERNEL / FORENSIC HISTORY CHECKS
 # ---------------------------------------------------------------
 Write-Host "[*] Checking event logs..." -ForegroundColor Cyan
 $since = (Get-Date).AddHours(-24)
@@ -839,7 +852,7 @@ try {
     $sec = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $since } -ErrorAction SilentlyContinue)
     if ($sec.Count -gt 0) { Add-Finding 'EventLog' "Security log cleared (Event 1102) at $($sec[0].TimeCreated)" $W.EventLogCleared }
     $sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 104; StartTime = $since } -ErrorAction SilentlyContinue |
-             Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Eventlog' })
+        Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Eventlog' })
     if ($sys.Count -gt 0) { Add-Finding 'EventLog' "System log cleared (Event 104) at $($sys[0].TimeCreated)" $W.EventLogCleared }
 } catch { }
 
@@ -848,16 +861,14 @@ try {
     $pfReg  = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -ErrorAction SilentlyContinue
     $pfMode = $null
     if ($pfReg -and $null -ne $pfReg.EnablePrefetcher) { $pfMode = [int]$pfReg.EnablePrefetcher }
-
     $sysMain    = Get-Service -Name 'SysMain' -ErrorAction SilentlyContinue
     $sysMainOff = ($sysMain -and ($sysMain.StartType -eq 'Disabled' -or $sysMain.Status -ne 'Running'))
-
     if ($null -eq $pfMode) {
         Add-Finding 'Prefetch' 'Prefetcher setting could not be read - Prefetch wipe checks skipped (0 points)' 0 -Level 'INFO'
     } elseif ($pfMode -eq 0) {
-        Add-Finding 'Prefetch' 'Prefetcher disabled (EnablePrefetcher=0) - common on gaming/optimized Windows builds; wipe checks skipped (0 points)' 0 -Level 'INFO'
+        Add-Finding 'Prefetch' 'Prefetcher disabled (EnablePrefetcher=0) - common on gaming Windows builds; wipe checks skipped (0 points)' 0 -Level 'INFO'
     } elseif ($sysMainOff) {
-        Add-Finding 'Prefetch' 'SysMain service is disabled/stopped (no Prefetch files are written) - common on optimized Windows; wipe checks skipped (0 points)' 0 -Level 'INFO'
+        Add-Finding 'Prefetch' 'SysMain service is disabled/stopped - common on optimized Windows; wipe checks skipped (0 points)' 0 -Level 'INFO'
     } else {
         $pf = @(Get-ChildItem 'C:\Windows\Prefetch' -Filter *.pf -Force -ErrorAction Stop)
         if ($pf.Count -eq 0) {
@@ -866,7 +877,7 @@ try {
             $oldest = $pf | Sort-Object CreationTime | Select-Object -First 1
             if ($oldest.CreationTime -gt (Get-Date).AddMinutes(-$PrefetchMinAgeMin)) {
                 $ageMin = [int]((Get-Date) - $oldest.CreationTime).TotalMinutes
-                Add-Finding 'Prefetch' "Fresh Prefetch wipe: oldest Prefetch file is only $ageMin min old (created $($oldest.CreationTime.ToString('yyyy-MM-dd hh:mm:ss tt'))) while Prefetch is ENABLED (EnablePrefetcher=$pfMode)" $W.PrefetchFresh -Level 'CRITICAL'
+                Add-Finding 'Prefetch' "Fresh Prefetch wipe: oldest Prefetch file is only $ageMin min old while Prefetch is ENABLED" $W.PrefetchFresh -Level 'CRITICAL'
             }
         }
     }
@@ -890,36 +901,42 @@ try {
         $created = [DateTime]::FromFileTimeUtc([Convert]::ToInt64($Matches[1], 16)).ToLocalTime()
         $ageMin  = ((Get-Date) - $created).TotalMinutes
         if ($ageMin -ge -1 -and $ageMin -le ($UsnRecentHrs * 60)) {
-            Add-Finding 'USN' "USN journal was recreated on $($created.ToString('yyyy-MM-dd hh:mm:ss tt')) ($([int]$ageMin) min before the scan - within the last $UsnRecentHrs h)" $W.UsnRecent
+            Add-Finding 'USN' "USN journal was recreated on $($created.ToString('yyyy-MM-dd hh:mm:ss tt')) ($([int]$ageMin) min before scan)" $W.UsnRecent
         }
     }
 } catch { }
 
-Write-Host "[*] Checking kernel test-signing and Secure Boot..." -ForegroundColor Cyan
+Write-Host "[*] Checking kernel test-signing, Secure Boot & loaded kernel drivers (BYOVD)..." -ForegroundColor Cyan
 $testSignSource = $null
 try {
     $sso = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'SystemStartOptions' -ErrorAction Stop).SystemStartOptions
-    if ($sso -match '(?i)\bTESTSIGNING\b') { $testSignSource = 'SystemStartOptions - active in the current boot' }
+    if ($sso -match '(?i)\bTESTSIGNING\b') { $testSignSource = 'SystemStartOptions - active in current boot' }
 } catch { }
 if (-not $testSignSource) {
     try {
         $bcd = (& bcdedit /enum '{current}' 2>&1) -join "`n"
         if ($LASTEXITCODE -eq 0 -and $bcd -match '(?im)^\s*testsigning\s+(Yes|On|True)\s*$') {
-            $testSignSource = 'bcdedit - enabled in the boot configuration (active after the next reboot)'
+            $testSignSource = 'bcdedit - enabled in boot configuration'
         }
     } catch { }
 }
 if ($testSignSource) {
-    Add-Finding 'TestSigning' "Windows is in kernel TEST-SIGNING mode (unsigned kernel drivers allowed) - source: $testSignSource" $W.TestSigning
+    Add-Finding 'TestSigning' "Windows is in kernel TEST-SIGNING mode - source: $testSignSource" $W.TestSigning
+}
+
+$preDrivers = @(Get-KernelDriverSuspects)
+if ($preDrivers.Count -gt 0) {
+    $drvItems = @($preDrivers | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
+    Add-Finding 'KernelDriver' "Suspicious / BYOVD kernel driver(s) active: $($preDrivers.Count)" $W.KernelDriver $drvItems -Level 'CRITICAL'
 }
 
 try {
     $sb = Confirm-SecureBootUEFI -ErrorAction Stop
     if (-not $sb) {
-        Add-Finding 'SecureBoot' 'Secure Boot is disabled (informational only - never penalized, 0 points)' 0 -Level 'INFO'
+        Add-Finding 'SecureBoot' 'Secure Boot is disabled (informational only - 0 points)' 0 -Level 'INFO'
     }
 } catch {
-    Add-Finding 'SecureBoot' 'Secure Boot state unavailable (Legacy BIOS or unsupported firmware) - informational only (0 points)' 0 -Level 'INFO'
+    Add-Finding 'SecureBoot' 'Secure Boot state unavailable (Legacy BIOS) - informational only (0 points)' 0 -Level 'INFO'
 }
 
 Write-Host "[*] Checking Windows Defender exclusions and threat history..." -ForegroundColor Cyan
@@ -927,18 +944,26 @@ Invoke-DefenderExclusionCheck
 Invoke-DefenderThreatCheck
 
 # ---------------------------------------------------------------
-# 6. BLUESTACKS INTEGRITY + CHEAT DETECTION
+# 6. MULTI-EMULATOR INTEGRITY + CHEAT DETECTION
 # ---------------------------------------------------------------
-Write-Host "[*] Checking BlueStacks configuration..." -ForegroundColor Cyan
-$bsDirs = @('C:\ProgramData\BlueStacks_nxt', 'C:\ProgramData\BlueStacks_msi5', 'C:\ProgramData\BlueStacks_nxt_cn')
+Write-Host "[*] Checking BlueStacks 4/5 & LDPlayer configurations..." -ForegroundColor Cyan
+
+# BlueStacks 5 / MSI 5 / BlueStacks 4 config paths
+$bsDirs = @(
+    'C:\ProgramData\BlueStacks_nxt',
+    'C:\ProgramData\BlueStacks_msi5',
+    'C:\ProgramData\BlueStacks_nxt_cn',
+    'C:\ProgramData\BlueStacks',
+    'C:\ProgramData\BlueStacks_msi2'
+)
 foreach ($dir in $bsDirs) {
     $conf = Join-Path $dir 'bluestacks.conf'
     if (Test-Path -LiteralPath $conf) {
         foreach ($line in (Get-Content -LiteralPath $conf -ErrorAction SilentlyContinue)) {
             if ($line -match '^(?<k>bst\.[^=]*(?:root|adb)[^=]*)="1"') {
                 $key = $Matches['k']
-                if ($key -match 'root') { Add-Finding 'BlueStacks' "ROOT ENABLED: $key" $W.BsRoot }
-                else                    { Add-Finding 'BlueStacks' "ADB access enabled: $key" $W.BsAdb }
+                if ($key -match 'root') { Add-Finding 'EmulatorConfig' "BlueStacks ROOT ENABLED: $key" $W.EmuRoot }
+                else                    { Add-Finding 'EmulatorConfig' "BlueStacks ADB enabled: $key" $W.EmuAdb }
             }
         }
     }
@@ -951,21 +976,38 @@ foreach ($dir in $bsDirs) {
     }
 }
 
+# LDPlayer config check (Root / ADB)
+$ldRoots = @('C:\LDPlayer', 'C:\Program Files\LDPlayer', 'D:\LDPlayer', 'E:\LDPlayer')
+foreach ($ldRoot in $ldRoots) {
+    if (-not (Test-Path -LiteralPath $ldRoot)) { continue }
+    $ldConfigs = @(Get-ChildItem -Path $ldRoot -Filter 'leidian*.config' -Recurse -ErrorAction SilentlyContinue)
+    foreach ($cfg in $ldConfigs) {
+        $rawJson = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
+        if ($rawJson -match '"basicSettings\.rootMode"\s*:\s*true') {
+            Add-Finding 'EmulatorConfig' "LDPlayer ROOT ENABLED in $($cfg.Name)" $W.EmuRoot
+        }
+        if ($rawJson -match '"basicSettings\.adbDebug"\s*:\s*1') {
+            Add-Finding 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb
+        }
+    }
+}
+
 Write-Host "[*] Checking emulator memory access, loaded DLLs, macros and overlays..." -ForegroundColor Cyan
 $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
-
-if (-not (Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue)) {
-    Add-Finding 'MemoryHandle' 'HD-Player.exe is not running yet - handle and loaded-DLL checks will run in the live watchdog once the emulator opens' 0 -Level 'INFO'
+$runningEmus = @(Get-RunningEmulators)
+if ($runningEmus.Count -eq 0) {
+    Add-Finding 'MemoryHandle' "No supported emulator ($($TargetEmulators -join '/')) running yet - live watchdog will monitor once launched" 0 -Level 'INFO'
 }
+
 $preHandles = @(Get-HandleSuspects)
 foreach ($s in $preHandles) { Add-Finding 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle }
 
 $preDll = @(Get-DllSuspects)
 if ($preDll.Count -gt 0) {
     $dllItems = @($preDll | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path) | SHA-256 $($_.Hash)" })
-    Add-Finding 'DllInjection' "Suspicious module(s) loaded inside HD-Player.exe: $($preDll.Count)" $W.InjectedDll $dllItems -Level 'CRITICAL'
+    Add-Finding 'DllInjection' "Suspicious module(s) loaded inside Emulator: $($preDll.Count)" $W.InjectedDll $dllItems -Level 'CRITICAL'
 } elseif ($script:DllEnumState -eq 'FAILED') {
-    Add-Finding 'DllInjection' 'HD-Player.exe loaded-module list could not be read (emulator may still be starting) - the live watchdog keeps retrying (0 points)' 0 -Level 'INFO'
+    Add-Finding 'DllInjection' 'Emulator module list unreadable (still starting) - watchdog will retry (0 points)' 0 -Level 'INFO'
 }
 
 $ahk = @($procs | Where-Object { $_.ProcessName -like 'AutoHotkey*' })
@@ -992,25 +1034,24 @@ $checks = [ordered]@{
     BAM               = 'Deleted executables (BAM history)'
     USN               = 'USN journal'
     TestSigning       = 'Kernel test-signing mode'
+    KernelDriver      = 'Kernel-mode drivers & BYOVD audit'
     SecureBoot        = 'Secure Boot'
     DefenderExclusion = 'Windows Defender exclusions'
     DefenderThreat    = 'Windows Defender threat history'
-    BlueStacks        = 'BlueStacks root / ADB flags'
-    Macro             = 'Macros (AutoHotkey / BlueStacks scripts)'
-    MemoryHandle      = 'Memory handles on HD-Player.exe'
-    DllInjection      = 'Injected / proxy DLLs inside HD-Player.exe'
+    EmulatorConfig    = 'Emulator root / ADB flags (BlueStacks & LDPlayer)'
+    Macro             = 'Macros (AutoHotkey / Emulator scripts)'
+    MemoryHandle      = 'Memory handles on Emulator process'
+    DllInjection      = 'Injected / proxy DLLs inside Emulator'
     Overlay           = 'Click-through overlay windows'
 }
 
 function Write-FindingsList {
     $flagged = 0
     $notes   = @()
-
     foreach ($key in $checks.Keys) {
         $hits = @($script:Findings | Where-Object { $_.Category -eq $key })
         $real = @($hits | Where-Object { $_.Level -ne 'INFO' })
         $info = @($hits | Where-Object { $_.Level -eq 'INFO' })
-
         if ($real.Count -gt 0) {
             $flagged++
             foreach ($f in $real) {
@@ -1020,17 +1061,14 @@ function Write-FindingsList {
         }
         foreach ($f in $info) { $notes += ("{0}: {1}" -f $checks[$key], $f.Detail) }
     }
-
     if ($flagged -eq 0) { Write-Badge 'CLEAN' 'No problems found by the checks that ran (see INFO notes).' }
     foreach ($n in $notes) { Write-Badge 'INFO' $n }
 }
 
 Show-Header 'PRE-MATCH SCAN RESULT'
-
 Write-Host ("  RISK SCORE : {0} / 100   " -f $score) -NoNewline -ForegroundColor White
 Write-Host "  $status  " -ForegroundColor $fg -BackgroundColor $bg
 Write-Host ''
-
 Write-FindingsList
 Write-Host ''
 Write-Host ('=' * 80) -ForegroundColor Cyan
@@ -1041,28 +1079,42 @@ Write-Host ('=' * 80) -ForegroundColor Cyan
 function Invoke-WatchdogScan {
     $script:TotalWatchdogScans++
 
-    # 1. Emulator state
-    $curPids = @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    $hdNow   = ($curPids.Count -gt 0)
-    $gone    = @($script:HdPids | Where-Object { $curPids -notcontains $_ })
-    $new     = @($curPids | Where-Object { $script:HdPids -notcontains $_ })
+    # 1. Multi-Emulator state
+    $emus    = @(Get-RunningEmulators)
+    $curPids = @($emus | ForEach-Object { $_.Id })
+    $emuNow  = ($curPids.Count -gt 0)
+    $gone    = @($script:EmuPids | Where-Object { $curPids -notcontains $_ })
+    $new     = @($curPids | Where-Object { $script:EmuPids -notcontains $_ })
 
-    if ($script:HdPids.Count -gt 0 -and $gone.Count -gt 0) {
-        $script:HdPlayerInterruptions++
-        $what = if ($hdNow) { 'HD-Player.exe instance was restarted/replaced' } else { 'HD-Player.exe CLOSED' }
-        Add-Timeline 'WARNING' 'Emulator' "$what (interruption #$($script:HdPlayerInterruptions), PID(s) gone: $($gone -join ','))"
+    if ($script:EmuPids.Count -gt 0 -and $gone.Count -gt 0) {
+        $script:EmuInterruptions++
+        $what = if ($emuNow) { 'Emulator instance restarted/replaced' } else { 'Emulator CLOSED mid-match' }
+        Add-Timeline 'WARNING' 'Emulator' "$what (interruption #$($script:EmuInterruptions), PID(s) gone: $($gone -join ','))"
         Write-Host ''
         Write-Badge 'WARNING' "$what at $(Get-Now)"
     }
     if ($new.Count -gt 0) {
-        if ($script:HdEverSeen) { Add-Timeline 'WARNING' 'Emulator' "HD-Player.exe started again (PID(s): $($new -join ','))" }
-        else                    { Add-Timeline 'INFO'    'Emulator' "HD-Player.exe detected (PID(s): $($new -join ','))" }
+        $names = ($emus | Select-Object -ExpandProperty ProcessName -Unique) -join '/'
+        if ($script:EmuEverSeen) { Add-Timeline 'WARNING' 'Emulator' "Emulator ($names) started again (PID(s): $($new -join ','))" }
+        else                     { Add-Timeline 'INFO'    'Emulator' "Emulator ($names) detected (PID(s): $($new -join ','))" }
     }
-    if ($hdNow) { $script:HdEverSeen = $true }
-    $script:HdPids  = $curPids
-    $script:HdState = if ($hdNow) { 'RUNNING' } else { 'NOT RUNNING' }
+    if ($emuNow) {
+        $script:EmuEverSeen   = $true
+        $script:ActiveEmuName = ($emus | Select-Object -ExpandProperty ProcessName -Unique) -join '/'
+    } else {
+        $script:ActiveEmuName = 'None'
+    }
+    $script:EmuPids  = $curPids
+    $script:EmuState = if ($emuNow) { "RUNNING ($($script:ActiveEmuName))" } else { 'NOT RUNNING' }
 
-    # 2. AutoHotkey launched mid-match
+    # 2. Newly loaded Kernel Drivers mid-match (BYOVD / Unsigned)
+    foreach ($s in @(Get-KernelDriverSuspects)) {
+        if ($alerted.ContainsKey($s.Key)) { continue }
+        $alerted[$s.Key] = $true
+        Invoke-CheatAlert $s "Suspicious kernel driver loaded mid-match: $($s.Reason)" 'KernelDriver'
+    }
+
+    # 3. AutoHotkey launched mid-match
     foreach ($p in @(Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue)) {
         $key = $null; try { $key = "ahk:$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
         if ($alerted.ContainsKey($key)) { continue }
@@ -1072,29 +1124,29 @@ function Invoke-WatchdogScan {
         Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
     }
 
-    # 3. New memory handles
+    # 4. New memory handles
     foreach ($s in @(Get-HandleSuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s 'Memory access to HD-Player.exe detected mid-match' 'MemoryHandle'
+        Invoke-CheatAlert $s 'Memory access to Emulator detected mid-match' 'MemoryHandle'
     }
 
-    # 4. Injected / proxy DLL modules
+    # 5. Injected / proxy DLL modules
     foreach ($s in @(Get-DllSuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s "Injected / proxy DLL inside HD-Player.exe detected mid-match: $($s.Reason)" 'DllInjection'
+        Invoke-CheatAlert $s "Injected / proxy DLL inside Emulator detected mid-match: $($s.Reason)" 'DllInjection'
     }
     if ($script:DllEnumState -eq 'FAILED') {
         $script:DllFailStreak++
         if ($script:DllFailStreak -eq 3) {
-            Add-Timeline 'WARNING' 'DllInjection' 'HD-Player.exe module list was unreadable for 3 consecutive scans - DLL check temporarily blind (retrying every cycle)'
+            Add-Timeline 'WARNING' 'DllInjection' 'Emulator module list unreadable for 3 consecutive scans (retrying every cycle)'
         }
     } elseif ($script:DllEnumState -eq 'OK') {
         $script:DllFailStreak = 0
     }
 
-    # 5. New overlays
+    # 6. New overlays
     foreach ($s in @(Get-OverlaySuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
@@ -1109,7 +1161,7 @@ function Clear-StatusLine {
 
 function Update-StatusLine([int]$SecondsToScan) {
     $clock = (Get-Date).ToString('hh:mm:ss tt')
-    $text  = "[WATCHDOG ACTIVE - $clock] Monitoring HD-Player.exe... [$script:HdState] | #$sessionCode | Scans: $script:TotalWatchdogScans | Alerts: $script:AlertCount | Next: ${SecondsToScan}s | Q = end"
+    $text  = "[WATCHDOG ACTIVE - $clock] Monitoring Emulator... [$($script:EmuState)] | #$sessionCode | Scans: $($script:TotalWatchdogScans) | Alerts: $($script:AlertCount) | Next: ${SecondsToScan}s | Q = end"
     $width = 100; try { $width = $Host.UI.RawUI.WindowSize.Width } catch { }
     if ($text.Length -gt ($width - 1)) { $text = $text.Substring(0, $width - 1) }
     $color = if ($script:AlertCount -gt 0) { 'Red' } else { 'Green' }
@@ -1141,7 +1193,7 @@ function Invoke-PostMatchRecheck {
     try {
         $postBam = @(Get-DeletedExes | Where-Object { $preBamPaths -notcontains $_.Path })
         foreach ($b in $postBam) {
-            Add-Timeline 'CRITICAL' 'BAM' "Executable deleted since the pre-match scan: $(Hide-User $b.Path) (last ran $($b.Ran.ToString('hh:mm:ss tt')))  [post-match re-check]"
+            Add-Timeline 'CRITICAL' 'BAM' "Executable deleted since pre-match scan: $(Hide-User $b.Path) (last ran $($b.Ran.ToString('hh:mm:ss tt')))  [post-match re-check]"
         }
     } catch { }
     try {
@@ -1150,7 +1202,7 @@ function Invoke-PostMatchRecheck {
             Add-Timeline 'CRITICAL' 'EventLog' "Security log was CLEARED at $($e.TimeCreated.ToString('hh:mm:ss tt')) (Event 1102)  [post-match re-check]"
         }
         foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 104; StartTime = $from } -ErrorAction SilentlyContinue |
-                         Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Eventlog' })) {
+            Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Eventlog' })) {
             Add-Timeline 'CRITICAL' 'EventLog' "System log was CLEARED at $($e.TimeCreated.ToString('hh:mm:ss tt')) (Event 104)  [post-match re-check]"
         }
     } catch { }
@@ -1159,7 +1211,6 @@ function Invoke-PostMatchRecheck {
 function Show-PostMatchReport($Integrity) {
     Clear-Host
     Show-Header 'POST-MATCH AUDIT REPORT'
-
     Write-Section '1. SESSION VERIFICATION'
     Write-Host ("  Session code : #$sessionCode   (must match the pre-match scan)") -ForegroundColor White
     Write-Host ("  Match start  : " + $script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
@@ -1169,6 +1220,7 @@ function Show-PostMatchReport($Integrity) {
     $preFlagged = @($script:PreMatchFlagged)
     $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $preWarn    = @($preFlagged | Where-Object { $_.Level -eq 'WARNING'  }).Count
+
     if ($preFlagged.Count -gt 0) {
         Write-Section '2. PRE-MATCH FINDINGS (EXACT EVIDENCE)'
         Write-Host ("  Pre-match scan ran at {0}  |  risk score {1} / 100  |  {2}" -f $script:PreMatchTime.ToString('yyyy-MM-dd hh:mm:ss tt'), $score, $status) -ForegroundColor White
@@ -1179,8 +1231,8 @@ function Show-PostMatchReport($Integrity) {
     }
 
     $alerts = @($script:TimelineLog |
-                Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
-                Sort-Object Time)
+        Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
+        Sort-Object Time)
     $nCrit = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $nWarn = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
 
@@ -1198,7 +1250,7 @@ function Show-PostMatchReport($Integrity) {
     Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
         Write-Host '  OVERALL: [CRITICAL - RED]  Review required - see flagged items above.  ' -ForegroundColor White -BackgroundColor Red
-    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:HdPlayerInterruptions -gt 0) {
+    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:EmuInterruptions -gt 0) {
         Write-Host '  OVERALL: [WARNING - YELLOW]  Moderator judgment needed.  ' -ForegroundColor Black -BackgroundColor Yellow
     } else {
         Write-Badge 'CLEAN' 'No problems found by the checks that ran.'
@@ -1208,43 +1260,53 @@ function Show-PostMatchReport($Integrity) {
 }
 
 # ---------------------------------------------------------------
-# 9. START THE MATCH WATCHDOG AUTOMATICALLY (no ENTER required)
+# 9. START THE MATCH WATCHDOG AUTOMATICALLY
 # ---------------------------------------------------------------
 $alerted = @{}
-foreach ($s in ($preHandles + $preOverlays + $preDll)) { $alerted[$s.Key] = $true }
+foreach ($s in ($preHandles + $preOverlays + $preDll + $preDrivers)) { $alerted[$s.Key] = $true }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
 
-$script:HdPids     = @(Get-Process -Name 'HD-Player' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-$script:HdEverSeen = ($script:HdPids.Count -gt 0)
-$script:HdState    = if ($script:HdEverSeen) { 'RUNNING' } else { 'NOT RUNNING' }
+$initEmus           = @(Get-RunningEmulators)
+$script:EmuPids     = @($initEmus | ForEach-Object { $_.Id })
+$script:EmuEverSeen = ($script:EmuPids.Count -gt 0)
+if ($script:EmuEverSeen) {
+    $script:ActiveEmuName = ($initEmus | Select-Object -ExpandProperty ProcessName -Unique) -join '/'
+    $script:EmuState      = "RUNNING ($($script:ActiveEmuName))"
+} else {
+    $script:EmuState      = 'NOT RUNNING'
+}
 
 $script:MatchStartTime = Get-Date
 $script:LastTick       = Get-Date
 Add-Timeline 'INFO' 'Session' "Match watchdog STARTED automatically (session #$sessionCode, scan every ${WatchdogSeconds}s)"
-$preLevel = if ($hasCritical -or $score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
+
+$preLevel         = if ($hasCritical -or $score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
 $realFindingCount = @($script:Findings | Where-Object { $_.Level -ne 'INFO' }).Count
 Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status), $realFindingCount finding(s)"
-if ($script:HdEverSeen) { Add-Timeline 'INFO' 'Emulator' "HD-Player.exe already running at match start (PID(s): $($script:HdPids -join ','))" }
-else                    { Add-Timeline 'INFO' 'Emulator' 'HD-Player.exe not running yet at match start (waiting for the player to open the emulator)' }
+
+if ($script:EmuEverSeen) {
+    Add-Timeline 'INFO' 'Emulator' "Emulator ($($script:ActiveEmuName)) running at match start (PID(s): $($script:EmuPids -join ','))"
+} else {
+    Add-Timeline 'INFO' 'Emulator' 'No emulator running yet at match start (waiting for player to launch)'
+}
 
 Write-Host ''
 Write-Host " MATCH MONITORING STARTED AUTOMATICALLY at $(Get-Now)   |   SESSION #$sessionCode " -ForegroundColor Black -BackgroundColor Green
 Write-Host ''
 Write-Host " 1. Moderators: read the PRE-MATCH SCAN RESULT above (scroll up if needed)." -ForegroundColor Yellow
-Write-Host " 2. Player: MINIMIZE this window now and start your match in BlueStacks." -ForegroundColor Green
-Write-Host " 3. Do NOT close this window. Closing it ends the audit and the session code changes." -ForegroundColor Yellow
+Write-Host " 2. Player: MINIMIZE this window now and start your match." -ForegroundColor Green
+Write-Host " 3. Do NOT close this window. Closing it ends the audit and changes the session code." -ForegroundColor Yellow
 Write-Host " 4. After the match: RESTORE this window and press 'Q' to show the audit report." -ForegroundColor Green
 Write-Host ''
 
 $endedNormally = $false
-$nextScan = (Get-Date).AddSeconds($WatchdogSeconds)
+$nextScan      = (Get-Date).AddSeconds($WatchdogSeconds)
 try {
     Update-StatusLine $WatchdogSeconds
     while ($true) {
         Start-Sleep -Seconds 1
-
         $nowTick = Get-Date
-        $gap = ($nowTick - $script:LastTick).TotalSeconds
+        $gap     = ($nowTick - $script:LastTick).TotalSeconds
         if ($gap -gt $StallThresholdSec) {
             $script:StallEvents++
             $script:StallSeconds += $gap
@@ -1257,7 +1319,8 @@ try {
                 "FROZEN FOR : $([int]$gap) seconds",
                 "RESUMED AT : $(Get-Now)",
                 "SESSION    : #$sessionCode",
-                'Possible process suspension or tampering (or the PC went to sleep).')
+                'Possible process suspension or tampering (or the PC went to sleep).'
+            )
         }
         $script:LastTick = $nowTick
 
@@ -1276,25 +1339,20 @@ try {
         $left = [Math]::Max(0, [int][Math]::Ceiling(($nextScan - (Get-Date)).TotalSeconds))
         Update-StatusLine $left
     }
-}
-finally {
+} finally {
     $script:MatchEndTime = Get-Date
     [void][AcNative]::RestoreConsoleMode()
-
     if ($endedNormally) { Add-Timeline 'INFO' 'Session' "Match ended - 'Q' pressed (normal)" }
     else                { Add-Timeline 'WARNING' 'Session' 'Monitoring INTERRUPTED (Ctrl+C or script error) - not a normal end' }
 
     Write-Host ''
     Invoke-PostMatchRecheck
-
-    if (-not $script:HdEverSeen) {
-        Add-Timeline 'WARNING' 'Emulator' 'HD-Player.exe was never seen running during the match'
+    if (-not $script:EmuEverSeen) {
+        Add-Timeline 'WARNING' 'Emulator' 'No supported emulator was seen running during the match'
     }
-
     $integrity = Get-ScanIntegrity
     if ($integrity.Suspicious) {
         Add-Timeline 'CRITICAL' 'Integrity' ('Process Suspension / Tampering Detected: ' + ($integrity.Reasons -join ' '))
     }
-
     Show-PostMatchReport $integrity
 }
