@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UNKNOWN-AntiCheat.ps1  (v4.0 - KERNEL AUDIT & MULTI-EMULATOR WATCHDOG)
+ UN_AntiCheat.ps1  (v4.0 - KERNEL AUDIT & MULTI-EMULATOR WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -462,7 +462,7 @@ function Show-Header([string]$Title) {
     $bar = '=' * 80
     Write-Host ''
     Write-Host $bar -ForegroundColor Cyan
-    Write-Host "  UNKNOWN-ANTICHEAT v4.0  |  $Title" -ForegroundColor White
+    Write-Host "  UN_ANTICHEAT v4.0  |  $Title" -ForegroundColor White
     Write-Host $bar -ForegroundColor Cyan
     Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor Yellow
     Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor Yellow
