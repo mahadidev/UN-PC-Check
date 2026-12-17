@@ -72,3 +72,8 @@ irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.p
 - কোড বা README উন্নত করতে চাইলে repo fork করে [Pull Request পাঠান](https://github.com/mahadidev/UN-PC-Check/pulls)
 
 যেকোনো ভালো contribution-কে আমরা স্বাগত জানাই। 🤝
+## আমাদের Discord কমিউনিটি
+
+টুর্নামেন্ট, সাপোর্ট বা আপডেটের জন্য **Unknown Family** Discord সার্ভারে জয়েন করুন:
+
+- [Join Unknown Family Discord](https://discord.gg/4jTa2Pv76)
