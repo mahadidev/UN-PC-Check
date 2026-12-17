@@ -73,7 +73,7 @@ $DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spo
 # Processes allowed to hold memory handles to Emulator processes
 $TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*|dnplayer|LdVBoxHeadless|LdVBoxSVC|MEmu.*|VBoxSVC)$'
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam)$'
-
+$TrustedSignerRegex   = '(?i)(Bitsum LLC|Bitsum Technologies|\bBitsum\b)'
 # ---------------------------------------------------------------
 # KERNEL DRIVER & BYOVD INSPECTION SETTINGS
 # ---------------------------------------------------------------
@@ -576,7 +576,7 @@ function Get-KernelDriverSuspects {
 function Test-TrustedHandleOwner($Proc, [string]$Path) {
     $name = $Proc.ProcessName
     $nameMatches = ($name -match $TrustedSystemRegex) -or ($name -match $TrustedRecorderRegex)
-    if (-not $nameMatches) { return $false }
+    if (-not $nameMatches) { if ($Path) { $sig = Get-DllSignature $Path; if ($sig.Valid -and ($sig.Signer -match $TrustedSignerRegex)) { return $true } }; return $false }
     if ($Path) { return (-not (Test-Unsigned $Path)) }
     return ($name -match $TrustedSystemRegex)
 }
