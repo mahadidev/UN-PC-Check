@@ -73,7 +73,7 @@ $DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spo
 # Processes allowed to hold memory handles to Emulator processes
 $TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*|dnplayer|LdVBoxHeadless|LdVBoxSVC|MEmu.*|VBoxSVC)$'
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam)$'
-$TrustedSignerRegex   = '(?i)(Bitsum LLC|Bitsum Technologies|\bBitsum\b)'
+$TrustedSignerRegex   = '(?i)(Bitsum LLC|Bitsum Technologies|\bBitsum\b|Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b)'
 # ---------------------------------------------------------------
 # KERNEL DRIVER & BYOVD INSPECTION SETTINGS
 # ---------------------------------------------------------------
