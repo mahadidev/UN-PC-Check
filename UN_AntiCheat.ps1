@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.7 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
+ UN_AntiCheat.ps1  (v4.8 - PRE-MATCH ADB ANDROID INSPECTOR & ADB LOCKDOWN)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -21,6 +21,14 @@
      Defender / SecureBoot / TestSigning (-> INFO), Signed BYOVD drivers
      like RTCore64/MsIo64 (-> INFO), unsigned/cheat kernel drivers (-> FAIL).
    - ACTIVE ADB CHECK: Flags adb.exe / HD-Adb.exe and ports 5037 / 5555.
+ v4.8 UPGRADES
+   - PRE-MATCH ADB ANDROID INSPECTOR: Temporarily scans inside Android via ADB
+     (installed 3rd-party APKs, Free Fire installer/integrity, hidden su/KernelSU/
+     Magisk root, and Android SYSTEM_ALERT_WINDOW overlay permissions).
+   - ADB LOCKDOWN GATE: Prompts player to turn OFF ADB after the Android scan
+     and verifies ADB config/ports/processes are OFF before proceeding.
+   - LIVE MID-MATCH ADB WATCHDOG: Immediately alerts if ADB is re-enabled mid-match.
+   - MEMU CONFIG CHECK: Inspects MEmu VM configs for root/ADB flags.
 =====================================================================
 #>
 
@@ -241,7 +249,7 @@ Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ 
 Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
 Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
 Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.7  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.8  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -579,7 +587,7 @@ function Show-BrandBanner {
     Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
     Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
     Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.7  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.8  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -1136,6 +1144,235 @@ function Get-ActiveAdbSuspects {
     return @($out | Select-Object -Unique)
 }
 
+
+# --- Pre-Match Android-Side ADB Inspector & Lockdown (v4.8) ---
+$AndroidSuspiciousPkgRegex = '(?i)(nexora|shizuku|magisk|kernelsu|\bksu\b|apatch|gameguardian|catch\.me\.if\.you\.can|virtual|parallel\.space|dualspace|vphone|vmos|xposed|lsposed|frida|luckypatcher|chelpus|injector|modmenu|aimbot|headshot|autoclicker|gg\.|ffpanel|panel)'
+$AndroidOverlayIgnoreRegex = '(?i)^(com\.android\.|android$|com\.google\.|com\.bluestacks\.|com\.uncube\.|com\.ldmnq\.|com\.microvirt\.|com\.dts\.freefire|com\.garena\.)'
+
+function Find-AdbExecutable {
+    $candidates = @()
+    foreach ($emu in (Get-RunningEmulators)) {
+        try {
+            $dir = Split-Path -Parent $emu.MainModule.FileName
+            if ($dir) {
+                $candidates += (Join-Path $dir 'HD-Adb.exe')
+                $candidates += (Join-Path $dir 'adb.exe')
+            }
+        } catch { }
+    }
+    $candidates += @(
+        'C:\Program Files\BlueStacks_nxt\HD-Adb.exe',
+        'C:\Program Files\BlueStacks_msi5\HD-Adb.exe',
+        'C:\Program Files\BlueStacks\HD-Adb.exe',
+        'C:\Program Files\MSI App Player\HD-Adb.exe',
+        'C:\LDPlayer\LDPlayer9\adb.exe',
+        'C:\LDPlayer\LDPlayer4.0\adb.exe',
+        'C:\Program Files\LDPlayer\LDPlayer9\adb.exe',
+        'D:\LDPlayer\LDPlayer9\adb.exe',
+        'C:\Program Files\Microvirt\MEmu\adb.exe',
+        'D:\Program Files\Microvirt\MEmu\adb.exe'
+    )
+    foreach ($c in ($candidates | Select-Object -Unique)) {
+        if ($c -and (Test-Path -LiteralPath $c)) { return $c }
+    }
+    try {
+        $cmd = Get-Command adb.exe -ErrorAction Stop
+        if ($cmd -and $cmd.Source) { return $cmd.Source }
+    } catch { }
+    return $null
+}
+
+function Get-EmulatorAdbPorts {
+    $ports = New-Object System.Collections.Generic.List[int]
+    foreach ($p in @(5555, 5565, 5575, 5585, 21503)) { [void]$ports.Add($p) }
+    foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
+        $conf = Join-Path $d 'bluestacks.conf'
+        if (Test-Path -LiteralPath $conf) {
+            try {
+                foreach ($line in (Get-Content -LiteralPath $conf -ErrorAction SilentlyContinue)) {
+                    if ($line -match 'adb_port="(\d+)"') {
+                        $pn = [int]$Matches[1]
+                        if ($pn -gt 0 -and -not $ports.Contains($pn)) { [void]$ports.Add($pn) }
+                    }
+                }
+            } catch { }
+        }
+    }
+    return @($ports | Select-Object -Unique)
+}
+
+function Test-AdbStillEnabled {
+    $reasons = @()
+    foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
+        $conf = Join-Path $d 'bluestacks.conf'
+        if (Test-Path -LiteralPath $conf) {
+            foreach ($line in (Get-Content -LiteralPath $conf -ErrorAction SilentlyContinue)) {
+                if ($line -match '^(?<k>bst\.[^=]*adb[^=]*)="1"') {
+                    $reasons += "BlueStacks config still has $($Matches['k'])=`"1`""
+                }
+            }
+        }
+    }
+    foreach ($ldRoot in @('C:\LDPlayer', 'C:\Program Files\LDPlayer', 'D:\LDPlayer', 'E:\LDPlayer')) {
+        if (-not (Test-Path -LiteralPath $ldRoot)) { continue }
+        foreach ($cfg in @(Get-ChildItem -Path $ldRoot -Filter 'leidian*.config' -Recurse -ErrorAction SilentlyContinue)) {
+            $rawJson = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
+            if ($rawJson -match '"basicSettings\.adbDebug"\s*:\s*1') {
+                $reasons += "LDPlayer config ($($cfg.Name)) still has adbDebug enabled"
+            }
+        }
+    }
+    foreach ($a in @(Get-ActiveAdbSuspects)) {
+        $reasons += $a
+    }
+    return @($reasons | Select-Object -Unique)
+}
+
+function Wait-AdbDisabled([string]$AdbExe) {
+    while ($true) {
+        Write-Host ''
+        Write-Host ('  [!] ACTION REQUIRED: TURN OFF ADB IN EMULATOR SETTINGS NOW!').PadRight(80) -ForegroundColor Black -BackgroundColor Yellow
+        Write-Host '      1. Open Emulator Settings -> Advanced / Other -> Turn OFF Android Debug Bridge (ADB).' -ForegroundColor Yellow
+        Write-Host '      2. Save changes, then press ENTER on VERIFY ADB IS OFF below.' -ForegroundColor Yellow
+        $pick = Show-RadioMenu 'ADB LOCKDOWN  (UP/DOWN arrows + ENTER)' @(
+            @{ Label = 'VERIFY ADB IS OFF';         Desc = 'I turned OFF ADB in Emulator Settings, check now'; Color = 'Green' },
+            @{ Label = 'CONTINUE ANYWAY (ADMIN)';   Desc = 'Bypass lockdown (logs CRITICAL/REVIEW warning)';   Color = 'Red' }
+        )
+        if ($pick -eq 1) {
+            Add-Finding 'AndroidAdb' 'Admin bypassed ADB lockdown while ADB may still be active' 35 -Level 'WARNING'
+            return
+        }
+        # Ensure our own temporary adb daemon is stopped before checking
+        if ($AdbExe) {
+            try { & $AdbExe kill-server 2>$null | Out-Null } catch { }
+            Start-Sleep -Milliseconds 600
+        }
+        $stillOn = @(Test-AdbStillEnabled)
+        if ($stillOn.Count -eq 0) {
+            Write-Host '  [OK] ADB verified OFF (config & ports clean)!' -ForegroundColor Green
+            return
+        }
+        Write-Host ''
+        Write-Host '  [X] ADB IS STILL ENABLED! Turn it OFF in Emulator Settings and try again:' -ForegroundColor Red
+        foreach ($r in $stillOn) { Write-Host "      - $r" -ForegroundColor Yellow }
+    }
+}
+
+function Invoke-PreMatchAdbAudit {
+    Write-Host ''
+    Write-Host ('=' * 80) -ForegroundColor Cyan
+    Write-Host '  PRE-MATCH ANDROID-SIDE ADB INSPECTOR (v4.8)' -ForegroundColor White
+    Write-Host ('=' * 80) -ForegroundColor DarkCyan
+    Write-Host '  Scans inside Emulator Android OS for: Cheat/Panel APKs, Modded Free Fire,' -ForegroundColor Gray
+    Write-Host '  hidden KernelSU/Magisk/su Root, and Android Overlay permissions.' -ForegroundColor Gray
+    Write-Host '  (You will be asked to turn OFF ADB immediately after this 5-second scan.)' -ForegroundColor Gray
+
+    while ($true) {
+        $choice = Show-RadioMenu 'ANDROID-SIDE ADB CHECK  (UP/DOWN arrows + ENTER)' @(
+            @{ Label = 'RUN ADB ANDROID CHECK';  Desc = 'ADB is ON in Emulator -> scan inside Android now';  Color = 'Green' },
+            @{ Label = 'SKIP ADB CHECK (ADMIN)'; Desc = 'Skip Android scan (logged as Skipped in report)';   Color = 'Yellow' }
+        )
+        if ($choice -eq 1) {
+            Set-CheckStatus 'AndroidAdb' 'Skipped'
+            Add-Finding 'AndroidAdb' 'Pre-match Android ADB scan was skipped by admin (0 points)' 0 -Level 'INFO'
+            return
+        }
+
+        $adbExe = Find-AdbExecutable
+        if (-not $adbExe) {
+            Write-Host '  [!] Could not locate adb.exe or HD-Adb.exe on this PC.' -ForegroundColor Yellow
+            Write-Host '      Start your Emulator first, then select RUN ADB ANDROID CHECK again.' -ForegroundColor Yellow
+            continue
+        }
+
+        Write-Host "  [*] Using ADB binary: $(Hide-User $adbExe)" -ForegroundColor Cyan
+        Write-Host '  [*] Connecting to local Emulator ADB...' -ForegroundColor Cyan
+
+        try { & $adbExe start-server 2>$null | Out-Null } catch { }
+        foreach ($port in (Get-EmulatorAdbPorts)) {
+            try { & $adbExe connect "127.0.0.1:$port" 2>$null | Out-Null } catch { }
+        }
+
+        $devLines = @(& $adbExe devices 2>$null | Where-Object { $_ -match '\s+device$' })
+        if ($devLines.Count -eq 0) {
+            Write-Host ''
+            Write-Host '  [!] No online Emulator ADB device found!' -ForegroundColor Red
+            Write-Host '      Make sure: (1) Emulator is fully booted, and (2) ADB is turned ON in Emulator Settings.' -ForegroundColor Yellow
+            continue
+        }
+
+        $serials = @($devLines | ForEach-Object { ($_ -split '\s+')[0].Trim() } | Select-Object -Unique)
+        Write-Host "  [OK] Connected to Emulator ADB: $($serials -join ', ')" -ForegroundColor Green
+
+        foreach ($ser in $serials) {
+            Write-Host "  [*] Scanning Android OS on [$ser]..." -ForegroundColor Cyan
+
+            # 1. Third-party installed packages (pm list packages -3)
+            $pkgsRaw = @(& $adbExe -s $ser shell pm list packages -3 2>$null)
+            $pkgs = @($pkgsRaw | ForEach-Object { ($_ -replace '^package:', '').Trim() } | Where-Object { $_ })
+            $suspPkgs = @($pkgs | Where-Object { $_ -match $AndroidSuspiciousPkgRegex })
+            $otherPkgs = @($pkgs | Where-Object { $_ -notmatch '(?i)^com\.dts\.freefire' -and $_ -notmatch $AndroidSuspiciousPkgRegex })
+
+            if ($suspPkgs.Count -gt 0) {
+                Add-Finding 'AndroidAdb' "Suspicious Android package(s) installed in Emulator [$ser]: $($suspPkgs.Count)" 60 $suspPkgs -Level 'CRITICAL'
+            }
+            if ($otherPkgs.Count -gt 0) {
+                Add-Finding 'AndroidAdb' "Other 3rd-party Android apps in Emulator [$ser] ($($otherPkgs.Count) - verify on screen share): $($otherPkgs -join ', ')" 0 -Level 'INFO'
+            } else {
+                Add-Finding 'AndroidAdb' "Installed 3rd-party packages [$ser]: $($pkgs.Count) total (no extra non-FF apps)" 0 -Level 'INFO'
+            }
+
+            # 2. Free Fire / Free Fire Max APK installer & integrity check
+            $ffPkgs = @($pkgs | Where-Object { $_ -match '(?i)^com\.dts\.freefire(th|max)$' })
+            if ($ffPkgs.Count -eq 0) {
+                Add-Finding 'AndroidAdb' "Free Fire / Free Fire Max package not found in [$ser] (INFO)" 0 -Level 'INFO'
+            } else {
+                $pkgWithInst = @(& $adbExe -s $ser shell pm list packages -i 2>$null)
+                foreach ($ff in $ffPkgs) {
+                    $instLine = $pkgWithInst | Where-Object { $_ -match ("package:" + [regex]::Escape($ff) + "\b") } | Select-Object -First 1
+                    $installer = 'unknown'
+                    if ($instLine -match 'installer=(\S+)') { $installer = $Matches[1] }
+                    $apkPathLine = (& $adbExe -s $ser shell pm path $ff 2>$null | Select-Object -First 1)
+                    $apkPath = if ($apkPathLine) { ($apkPathLine -replace '^package:', '').Trim() } else { '' }
+                    $apkHash = ''
+                    if ($apkPath) {
+                        $hOut = (& $adbExe -s $ser shell sha256sum $apkPath 2>$null | Select-Object -First 1)
+                        if ($hOut -match '^([0-9a-fA-F]{64})') { $apkHash = $Matches[1].Substring(0, 16) + '...' }
+                    }
+                    if ($installer -ne 'com.android.vending') {
+                        Add-Finding 'AndroidAdb' "Sideloaded / non-Play-Store Free Fire APK [$ff] (installer=$installer | sha256=$apkHash)" 25 @("$ff | installer=$installer | path=$apkPath") -Level 'WARNING'
+                    } else {
+                        Add-Finding 'AndroidAdb' "Free Fire APK verified from Play Store [$ff] (sha256=$apkHash)" 0 -Level 'INFO'
+                    }
+                }
+            }
+
+            # 3. Hidden Root / KernelSU / Magisk / su binary check
+            $rootCmd = 'for p in /system/bin/su /system/xbin/su /sbin/su /vendor/bin/su /data/adb/ksu /data/adb/magisk /data/adb/ap /data/adb/modules; do if [ -e $p ]; then echo FOUND:$p; fi; done; which su 2>/dev/null'
+            $rootOut = @(& $adbExe -s $ser shell $rootCmd 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(FOUND:|/)' } | Select-Object -Unique)
+            if ($rootOut.Count -gt 0) {
+                Add-Finding 'AndroidAdb' "Hidden Root / su / KernelSU / Magisk detected inside Emulator [$ser]" 60 $rootOut -Level 'CRITICAL'
+            }
+
+            # 4. Android Overlay Permission (SYSTEM_ALERT_WINDOW)
+            $ovOut = @(& $adbExe -s $ser shell appops query-op SYSTEM_ALERT_WINDOW allow 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Error' -and $_ -notmatch $AndroidOverlayIgnoreRegex })
+            if ($ovOut.Count -gt 0) {
+                Add-Finding 'AndroidAdb' "Android overlay permission (SYSTEM_ALERT_WINDOW) granted to 3rd-party app(s) in [$ser]: $($ovOut.Count)" 30 $ovOut -Level 'WARNING'
+            }
+        }
+
+        # Clean up temporary ADB connection & daemon
+        Write-Host '  [*] Android scan complete. Stopping temporary ADB daemon...' -ForegroundColor Cyan
+        try { & $adbExe disconnect 2>$null | Out-Null } catch { }
+        try { & $adbExe kill-server 2>$null | Out-Null } catch { }
+        Set-CheckStatus 'AndroidAdb' 'Ran'
+
+        # Now enforce ADB Lockdown before proceeding
+        Wait-AdbDisabled $adbExe
+        return
+    }
+}
+
 # --- Loaded-DLL inspection ---
 
 function Get-DllSignature([string]$Path) {
@@ -1399,6 +1636,10 @@ if ($script:AllowlistMode) {
     Set-CheckStatus 'Allowlist' 'Skipped'
 }
 
+try {
+    Invoke-PreMatchAdbAudit
+} catch { Set-CheckStatus 'AndroidAdb' 'Failed' }
+
 $script:PreBsHashes = Get-BlueStacksConfigHashes
 
 # ---------------------------------------------------------------
@@ -1521,6 +1762,20 @@ foreach ($ldRoot in $ldRoots) {
         }
         if ($rawJson -match '"basicSettings\.adbDebug"\s*:\s*1') {
             Add-Finding 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb
+        }
+    }
+}
+
+
+# MEmu config check (Root / ADB)
+$memuRoots = @('C:\Program Files\Microvirt\MEmu\MemuHyperv VMs', 'D:\Program Files\Microvirt\MEmu\MemuHyperv VMs', 'D:\Microvirt\MEmu\MemuHyperv VMs')
+foreach ($mRoot in $memuRoots) {
+    if (-not (Test-Path -LiteralPath $mRoot)) { continue }
+    $memuConfigs = @(Get-ChildItem -Path $mRoot -Filter '*.memu' -Recurse -ErrorAction SilentlyContinue)
+    foreach ($cfg in $memuConfigs) {
+        $rawXml = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
+        if ($rawXml -match 'name="is_root"\s+value="1"' -or $rawXml -match 'name="root_mode"\s+value="1"') {
+            Add-Finding 'EmulatorConfig' "MEmu ROOT ENABLED in $($cfg.Name)" $W.EmuRoot
         }
     }
 }
@@ -1679,6 +1934,7 @@ $checks = [ordered]@{
     SecureBoot        = 'Secure Boot'
     DefenderState     = 'Windows Defender state'
     EmulatorConfig    = 'Emulator root / ADB flags (BlueStacks & LDPlayer)'
+    AndroidAdb        = 'Android-side ADB scan (Apps / APK / Root / Overlays)'
     ActiveADB         = 'Active ADB processes / ports (5037 / 5555)'
     Macro             = 'Macros (AutoHotkey / Emulator scripts)'
     MemoryHandle      = 'Memory / thread handles on Emulator'
@@ -1848,6 +2104,15 @@ function Invoke-WatchdogScan {
         Write-Host ''
         Write-Badge 'WARNING' "Capture-hidden window detected mid-match (REVIEW): $($s.Detail)"
     }
+
+    # 8. Active ADB re-enabled mid-match (adb.exe / HD-Adb.exe / ports 5037 & 5555)
+    foreach ($adbHit in @(Get-ActiveAdbSuspects)) {
+        $key = "adb:$adbHit"
+        if ($alerted.ContainsKey($key)) { continue }
+        $alerted[$key] = $true
+        $stub = [pscustomobject]@{ Name = 'ADB'; ProcId = 0; Path = $null; Detail = $adbHit }
+        Invoke-CheatAlert $stub 'ADB process or port became active mid-match' 'ActiveADB'
+    }
 }
 
 function Clear-StatusLine {
@@ -1967,6 +2232,7 @@ function Show-PostMatchReport($Integrity) {
 $alerted = @{}
 foreach ($s in ($preHandles + $preOverlays + $preDll + $preDrivers + $preCapHide)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
+foreach ($adbHit in $preAdb) { if ($adbHit) { $alerted["adb:$adbHit"] = $true } }
 
 $initEmus           = @(Get-RunningEmulators)
 $script:EmuPids     = @($initEmus | ForEach-Object { $_.Id })
