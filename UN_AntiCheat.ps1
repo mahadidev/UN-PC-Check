@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.4 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
+ UN_AntiCheat.ps1  (v4.5 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -42,19 +42,9 @@ $ScanTolerance       = 0.80   # Completed scans must be >= 80% of expected scans
 $StallThresholdSec   = 30     # Gap longer than this = frozen/suspended
 
 # Unsigned files under these path prefixes are tolerated by overlay / handle checks
-$UnsignedAllowList = @(
-    'C:\Program Files\BlueStacks',
-    'C:\Program Files\BlueStacks_nxt',
-    'C:\Program Files\BlueStacks_msi2',
-    'C:\Program Files\BlueStacks_msi5',
-    'C:\Program Files\MSI App Player',
-    'C:\ProgramData\BlueStacks\',
-    'C:\ProgramData\BlueStacks_',
-    '*\AppData\Local\Medal\',
-    'C:\LDPlayer',
-    'C:\Program Files\LDPlayer',
-    'C:\Program Files\Microvirt'
-)
+$UnsignedAllowList = @() # Path-prefix trust removed in v4.5 (signature-based trust only)
+# Exact known unsigned CEF browser DLLs inside BlueStacks 4 (CefData only)
+$KnownUnsignedCefRegex = '(?i)^C:\\ProgramData\\BlueStacks\\CefData\\(libcef|chrome_elf)\.dll$'
 
 $TrustWindowsApps             = $true
 $WindowsAppsRequireRegistered = $true
@@ -186,18 +176,80 @@ if ($Host.Name -ne 'ConsoleHost') {
 
 $script:ScriptStartTime = Get-Date
 
+# Smooth startup intro animation (pure PowerShell, works on PS 5.1 & Windows Terminal)
+function Show-IntroAnimation {
+    $bar = '=' * 80
+    $pad = ' ' * 80
+    $l1  = '                                W E L C O M E   T O'.PadRight(80)
+    $l2  = '            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)
+    $l3  = '                   OFFICIAL TOURNAMENT PC CHECK  |  v4.5'.PadRight(80)
+
+    # Fade-in sweep (DarkRed -> Red -> crisp White on DarkRed)
+    $frames = @(
+        @{ Border = 'DarkGray'; Bg = 'Black';   Fg = 'DarkRed'; Delay = 130 },
+        @{ Border = 'DarkRed';  Bg = 'Black';   Fg = 'Red';     Delay = 150 },
+        @{ Border = 'Red';      Bg = 'DarkRed'; Fg = 'Gray';    Delay = 170 },
+        @{ Border = 'Red';      Bg = 'DarkRed'; Fg = 'White';   Delay = 520 }
+    )
+    foreach ($fr in $frames) {
+        Clear-Host
+        Write-Host "`n`n`n"
+        Write-Host $bar -ForegroundColor $fr.Border
+        Write-Host $pad -BackgroundColor $fr.Bg
+        Write-Host $l1  -ForegroundColor $fr.Fg -BackgroundColor $fr.Bg
+        Write-Host $pad -BackgroundColor $fr.Bg
+        Write-Host $l2  -ForegroundColor $fr.Fg -BackgroundColor $fr.Bg
+        Write-Host $l3  -ForegroundColor $fr.Fg -BackgroundColor $fr.Bg
+        Write-Host $pad -BackgroundColor $fr.Bg
+        Write-Host $bar -ForegroundColor $fr.Border
+        Start-Sleep -Milliseconds $fr.Delay
+    }
+
+    # Quick loading bar sweep
+    Write-Host ''
+    Write-Host '                        [' -NoNewline -ForegroundColor Red
+    for ($i = 1; $i -le 26; $i++) {
+        Write-Host '>' -NoNewline -ForegroundColor White
+        Start-Sleep -Milliseconds 18
+    }
+    Write-Host ']  READY' -ForegroundColor Green
+    Start-Sleep -Milliseconds 260
+
+    # Smooth fade-out
+    $fadeOut = @(
+        @{ Border = 'Red';      Bg = 'DarkRed'; Fg = 'Gray';    Delay = 110 },
+        @{ Border = 'DarkRed';  Bg = 'Black';   Fg = 'DarkRed'; Delay = 110 },
+        @{ Border = 'DarkGray'; Bg = 'Black';   Fg = 'Black';   Delay = 90 }
+    )
+    foreach ($fo in $fadeOut) {
+        Clear-Host
+        Write-Host "`n`n`n"
+        Write-Host $bar -ForegroundColor $fo.Border
+        Write-Host $pad -BackgroundColor $fo.Bg
+        Write-Host $l1  -ForegroundColor $fo.Fg -BackgroundColor $fo.Bg
+        Write-Host $pad -BackgroundColor $fo.Bg
+        Write-Host $l2  -ForegroundColor $fo.Fg -BackgroundColor $fo.Bg
+        Write-Host $l3  -ForegroundColor $fo.Fg -BackgroundColor $fo.Bg
+        Write-Host $pad -BackgroundColor $fo.Bg
+        Write-Host $bar -ForegroundColor $fo.Border
+        Start-Sleep -Milliseconds $fo.Delay
+    }
+}
+
+try { Show-IntroAnimation } catch { }
+
 Clear-Host
-Write-Host ''
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host (' ' * 80) -BackgroundColor DarkRed
-Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host ('                     UN_ANTICHEAT v4.4  |  OFFICIAL PC CHECK'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host (' ' * 80) -BackgroundColor DarkRed
-Write-Host ('  [ 100% OFFLINE  |  READ-ONLY  |  SCREEN-SHARE VERIFICATION ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+Write-Host ('            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.5 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
 Write-Host ('=' * 80) -ForegroundColor Red
-Write-Host " [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally." -ForegroundColor Green
+Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
+Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
+Write-Host ('-' * 80) -ForegroundColor DarkRed
+Write-Host ' [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally.' -ForegroundColor Green
 Write-Host ('=' * 80) -ForegroundColor DarkRed
-Write-Host ""
+Write-Host ''
 
 # ---------------------------------------------------------------
 # 1. NATIVE HELPERS (Embedded C# - Handles, Overlays, Drivers)
@@ -491,7 +543,7 @@ function Test-Unsigned([string]$Path) {
     } else {
         try { $bad = ((Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status -ne 'Valid') } catch { $bad = $true }
     }
-    foreach ($allowed in $UnsignedAllowList) { if ($Path -like "$allowed*") { $bad = $false } }
+    if ($bad -and ($Path -match $KnownUnsignedCefRegex)) { $bad = $false }
     $script:SigCache[$Path] = $bad
     return $bad
 }
@@ -524,9 +576,12 @@ function Write-TimelineLine($e) {
 function Show-BrandBanner {
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host (' ' * 80) -BackgroundColor DarkRed
-    Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host ('                     UN_ANTICHEAT v4.4  |  LIVE TOURNAMENT AUDIT'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+    Write-Host ('            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+    Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.5 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
     Write-Host ('=' * 80) -ForegroundColor Red
+    Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
+    Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
+    Write-Host ('-' * 80) -ForegroundColor DarkRed
 }
 
 function Show-Header([string]$Title) {
@@ -629,9 +684,13 @@ function Get-KernelDriverSuspects {
             $reason = "Kernel driver '$fileName' loaded from a user/temporary directory"
             $level  = 'CRITICAL'
         } elseif ($fileName -match $ByovdDriverRegex -or $origName -match $ByovdDriverRegex) {
-            if ($sig -and $sig.Valid -and $inSys) {
-                $reason = "Signed dual-use driver '$fileName' loaded (e.g. MSI Afterburner / RGB tool - verify app is open)"
+            $ownerRunning = (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)(MSIAfterburner|RTSS|RGBFusion|ArmouryCrate|iCUE|HWiNFO|CPUZ|DragonCenter|MSI\.CentralServer)' }).Count -gt 0)
+            if ($sig -and $sig.Valid -and $inSys -and $ownerRunning) {
+                $reason = "Signed dual-use driver '$fileName' loaded (owning utility running - INFO)"
                 $level  = 'INFO'
+            } elseif ($sig -and $sig.Valid -and $inSys) {
+                $reason = "Signed vulnerable BYOVD driver '$fileName' loaded WITHOUT owning utility running (REVIEW)"
+                $level  = 'WARNING'
             } else {
                 $reason = "Known vulnerable BYOVD driver '$fileName' loaded (unsigned or unusual path)"
                 $level  = 'CRITICAL'
@@ -884,6 +943,83 @@ function Get-RemoteControlSuspects {
     return $hits
 }
 
+function Get-AllowedAppDllSuspects {
+    $hits = @()
+    $targets = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)^(Discord|chrome|Spotify)$' })
+    foreach ($t in $targets) {
+        $mods = $null; try { $mods = @($t.Modules) } catch { continue }
+        foreach ($m in $mods) {
+            $mp = $null; try { $mp = $m.FileName } catch { continue }
+            if (-not $mp -or $mp -match '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\))\\') { continue }
+            if ($mp -match '(?i)\\(AppData\\Local\\Discord|AppData\\Roaming\\Spotify)\\') { continue }
+            $sig = Get-DllSignature $mp
+            if (-not $sig.Valid) {
+                $dn = [System.IO.Path]::GetFileName($mp)
+                $hits += "Unsigned DLL '$dn' loaded into $($t.ProcessName).exe (PID $($t.Id)) | $(Hide-User $mp)"
+            }
+        }
+    }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-ChildProcessSuspects {
+    $hits = @()
+    try {
+        $all = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        $byId = @{}
+        foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+        foreach ($p in $all) {
+            $parent = $byId[[int]$p.ParentProcessId]
+            if (-not $parent) { continue }
+            if ($parent.Name -notmatch '(?i)^(Discord|chrome|Spotify)\.exe$') { continue }
+            $cp = [string]$p.ExecutablePath
+            if (-not $cp) { continue }
+            $base = [System.IO.Path]::GetFileNameWithoutExtension([string]$p.Name)
+            if (-not (Test-AppAllowed $base $cp)) {
+                $hits += "$($parent.Name) spawned non-allowed child: $($p.Name) (PID $($p.ProcessId)) | $(Hide-User $cp)"
+            }
+        }
+    } catch { }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-InputAutomationSuspects {
+    $hits = @()
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {
+            if ($p.Name -match '(?i)^(python|pythonw|node)\.exe$') {
+                $cmd = [string]$p.CommandLine
+                if ($cmd -match '(?i)(pyautogui|win32api|pynput|keyboard\.|mouse\.)') {
+                    $hits += "$($p.Name) (PID $($p.ProcessId)): automation keyword matched"
+                }
+            }
+        }
+    } catch { }
+    return $hits
+}
+
+function Get-HidSuspects {
+    $hits = @()
+    try {
+        foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.Class -in @('HIDClass','Keyboard','Mouse') })) {
+            if ($d.InstanceId -match '(?i)VID_(2341|2A03|16C0|2E8A|1A86|10C4)') {
+                $hits += "$($d.FriendlyName) [$($d.InstanceId)]"
+            }
+        }
+    } catch { }
+    return $hits
+}
+
+function Get-VpnAdapters {
+    $hits = @()
+    try {
+        foreach ($a in @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match '(?i)(TAP|TUN|WireGuard|OpenVPN|VPN|Proton|Nord|ZeroTier|Tailscale)' -or $_.InterfaceDescription -match '(?i)(TAP|TUN|WireGuard|OpenVPN|VPN|Proton|Nord|ZeroTier|Tailscale)') })) {
+            $hits += "$($a.Name) ($($a.InterfaceDescription))"
+        }
+    } catch { }
+    return $hits
+}
+
 function Get-ActiveAdbSuspects {
     $out = @()
     foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)^(adb|HD-Adb)$' })) {
@@ -971,12 +1107,28 @@ function Get-DllSuspects {
             if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
             if ($exePath -and ($path -ieq $exePath)) { continue }
             $zone = Get-DllZone $path $emuDir
-            if ($zone -eq 'System') { continue }
+            if ($zone -eq 'System') {
+                $sysSig = Get-DllSignature $path
+                if (-not $sysSig.Valid) {
+                    $dllNameSys = [System.IO.Path]::GetFileName($path)
+                    $out += [pscustomobject]@{
+                        Key    = "dll:$($emu.Id):$($path.ToLowerInvariant())"
+                        Name   = "$dllNameSys [DLL in $($emu.ProcessName)]"
+                        ProcId = $emu.Id
+                        Path   = $path
+                        Hash   = $sysSig.Hash
+                        Reason = "Unsigned module '$dllNameSys' loaded from System path into $($emu.ProcessName).exe (signature: $($sysSig.Status))"
+                        Detail = "Zone=System | signature=$($sysSig.Status)"
+                    }
+                }
+                continue
+            }
             $dllName = [System.IO.Path]::GetFileName($path)
             $isProxy = ($dllName -match $GraphicsProxyRegex)
             $reason  = $null
             $sig     = $null
             if ($zone -eq 'Emulator') {
+                if ($path -match $KnownUnsignedCefRegex) { continue }
                 if (-not $isProxy) { continue }
                 $sig = Get-DllSignature $path
                 if (-not ($sig.Valid -and ($sig.Signer -match $GraphicsSignerRegex))) {
@@ -1186,13 +1338,22 @@ try {
     $preDrivers = @(Get-KernelDriverSuspects)
     $drvFail = @($preDrivers | Where-Object { $_.Level -eq 'CRITICAL' })
     $drvInfo = @($preDrivers | Where-Object { $_.Level -eq 'INFO' })
+    $drvWarn = @($preDrivers | Where-Object { $_.Level -eq 'WARNING' })
     if ($drvFail.Count -gt 0) {
         $drvItems = @($drvFail | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
         Add-Finding 'KernelDriver' "Suspicious / unsigned kernel driver(s) active: $($drvFail.Count)" $W.KernelDriver $drvItems -Level 'CRITICAL'
     }
+    if ($drvWarn.Count -gt 0) {
+        $drvWItems = @($drvWarn | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
+        Add-Finding 'KernelDriver' "Signed vulnerable BYOVD driver(s) without owning app: $($drvWarn.Count)" 25 $drvWItems -Level 'WARNING'
+    }
     foreach ($d in $drvInfo) {
         Add-Finding 'KernelDriver' "$($d.Reason) | $(Hide-User $d.Path)" 0 -Level 'INFO'
     }
+    try {
+        $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name 'VulnerableDriverBlocklistEnable' -ErrorAction Stop).VulnerableDriverBlocklistEnable
+        Add-Finding 'KernelDriver' "VulnerableDriverBlocklistEnable = $vdb (INFO only)" 0 -Level 'INFO'
+    } catch { }
     Set-CheckStatus 'KernelDriver' 'Ran'
 } catch { Set-CheckStatus 'KernelDriver' 'Failed' }
 
@@ -1307,7 +1468,7 @@ try {
 $ahk = @($procs | Where-Object { $_.ProcessName -like 'AutoHotkey*' })
 if ($ahk.Count -gt 0) { Add-Finding 'Macro' "AutoHotkey running ($($ahk.Count) instance(s))" $W.AutoHotkey }
 Set-CheckStatus 'Macro' 'Ran'
-Set-CheckStatus 'EmulatorConfig' 'Ran'
+Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or (Test-Path 'C:\LDPlayer')) { 'Ran' } else { 'Skipped' })
 
 $preOverlays = @()
 try {
@@ -1338,6 +1499,56 @@ try {
     }
     Set-CheckStatus 'RemoteControl' 'Ran'
 } catch { Set-CheckStatus 'RemoteControl' 'Failed' }
+
+try {
+    Invoke-DefenderExclusionCheck
+    Set-CheckStatus 'DefenderExclusion' 'Ran'
+} catch { Set-CheckStatus 'DefenderExclusion' 'Failed' }
+
+try {
+    Invoke-DefenderThreatCheck
+    Set-CheckStatus 'DefenderThreat' 'Ran'
+} catch { Set-CheckStatus 'DefenderThreat' 'Failed' }
+
+try {
+    $appDlls = @(Get-AllowedAppDllSuspects)
+    if ($appDlls.Count -gt 0) {
+        Add-Finding 'AllowedAppDll' "Unsigned DLL(s) loaded in Discord/Chrome/Spotify: $($appDlls.Count)" 60 $appDlls -Level 'CRITICAL'
+    }
+    Set-CheckStatus 'AllowedAppDll' 'Ran'
+} catch { Set-CheckStatus 'AllowedAppDll' 'Failed' }
+
+try {
+    $childHits = @(Get-ChildProcessSuspects)
+    if ($childHits.Count -gt 0) {
+        Add-Finding 'ChildProcess' "Allowed app(s) spawned non-allowed child process: $($childHits.Count)" 30 $childHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'ChildProcess' 'Ran'
+} catch { Set-CheckStatus 'ChildProcess' 'Failed' }
+
+try {
+    $autoHits = @(Get-InputAutomationSuspects)
+    if ($autoHits.Count -gt 0) {
+        Add-Finding 'InputAutomation' "Script input-automation detected: $($autoHits.Count)" 40 $autoHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'InputAutomation' 'Ran'
+} catch { Set-CheckStatus 'InputAutomation' 'Failed' }
+
+try {
+    $hidHits = @(Get-HidSuspects)
+    if ($hidHits.Count -gt 0) {
+        Add-Finding 'HidDevices' "Microcontroller HID device(s) detected: $($hidHits.Count)" 30 $hidHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'HidDevices' 'Ran'
+} catch { Set-CheckStatus 'HidDevices' 'Failed' }
+
+try {
+    $vpnHits = @(Get-VpnAdapters)
+    if ($vpnHits.Count -gt 0) {
+        Add-Finding 'NetworkVpn' ("Active VPN/TAP adapter(s): " + ($vpnHits -join '; ')) 0 -Level 'INFO'
+    }
+    Set-CheckStatus 'NetworkVpn' 'Ran'
+} catch { Set-CheckStatus 'NetworkVpn' 'Failed' }
 
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
@@ -1372,6 +1583,13 @@ $checks = [ordered]@{
     ConfigIntegrity   = 'Emulator config hash (bluestacks.conf)'
     NewFiles          = 'New executables/DLLs/scripts during match'
     ProcessTrace      = 'Real-time new process trace'
+    DefenderExclusion = 'Windows Defender exclusions'
+    DefenderThreat    = 'Windows Defender threat history (48h)'
+    AllowedAppDll     = 'Injected DLLs in Discord / Chrome / Spotify'
+    ChildProcess      = 'Non-allowed child processes of allowed apps'
+    InputAutomation   = 'Python / Node input-automation scripts'
+    HidDevices        = 'Microcontroller HID devices (Arduino/Teensy/etc.)'
+    NetworkVpn        = 'Active VPN / TAP / WireGuard adapters'
 }
 
 function Write-ChecksRanTable {
