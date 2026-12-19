@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.1 - MIDDLE-GROUND TOURNAMENT WATCHDOG)
+ UN_AntiCheat.ps1  (v4.2 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -79,6 +79,31 @@ $TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsM
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam|MedalEncoder|ProcessLasso|ProcessGovernor)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
 $TrustedSignerRegex   = '(?i)(Microsoft|BlueStack|MICRO-STAR|\bMSI\b|XuanZhi|LDPlayer|Microvirt|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b|Bitsum LLC|Bitsum Technologies|\bBitsum\b|Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b|Discord|OBS Project|Hugh Bailey|Valve)'
+
+# ---------------------------------------------------------------
+# ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
+# Each entry requires: VALID signature + Signer match + PathRegex match
+# ---------------------------------------------------------------
+$AllowlistMode = $false  # Set dynamically at startup (SOFT = $false, HARD = $true)
+$AllowedApps = @(
+    @{ Name='Discord';        Signer='Discord Inc';          PathRegex='\\AppData\\Local\\Discord\\app-' },
+    @{ Name='Chrome';         Signer='Google LLC';           PathRegex='^C:\\Program Files( \(x86\))?\\Google\\Chrome\\' },
+    @{ Name='BlueStacks';     Signer='BlueStack';            PathRegex='^C:\\Program Files\\BlueStacks' },
+    @{ Name='MSI App Player'; Signer='(BlueStack|MICRO-STAR|\bMSI\b)'; PathRegex='^C:\\Program Files\\(BlueStacks_msi|MSI App Player)' },
+    @{ Name='LDPlayer';       Signer='(XuanZhi|LDPlayer)';   PathRegex='LDPlayer' },
+    @{ Name='MEmu';           Signer='Microvirt';            PathRegex='Microvirt' },
+    @{ Name='Spotify';        Signer='Spotify AB';           PathRegex='(\\AppData\\Roaming\\Spotify\\|\\WindowsApps\\SpotifyAB)' },
+    @{ Name='Medal';          Signer='(Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b)'; PathRegex='\\AppData\\Local\\Medal\\' },
+    @{ Name='Process Lasso';  Signer='Bitsum';               PathRegex='^C:\\Program Files\\Process Lasso\\' },
+    @{ Name='OBS Studio';     Signer='(OBS Project|Hugh Bailey)'; PathRegex='obs-studio' },
+    @{ Name='NVIDIA';         Signer='NVIDIA';               PathRegex='^C:\\(Program Files|Windows)\\' },
+    @{ Name='AMD';            Signer='Advanced Micro Devices'; PathRegex='^C:\\(Program Files|Windows)\\' },
+    @{ Name='Intel';          Signer='Intel';                PathRegex='^C:\\(Program Files|Windows)\\' }
+)
+
+$RemoteControlRegex = '(?i)^(AnyDesk|TeamViewer.*|remoting_host|RustDesk|parsecd|parsec|UltraViewer.*|Supremo)$'
+$LolBinRegex        = '(?i)^(cmd|wscript|cscript|mshta|regsvr32|rundll32|powershell|pwsh|msiexec)$'
+$WatchFileExts      = @('.exe', '.dll', '.sys', '.bat', '.ps1', '.apk')
 
 # ---------------------------------------------------------------
 # KERNEL DRIVER & BYOVD INSPECTION SETTINGS
@@ -161,9 +186,16 @@ if ($Host.Name -ne 'ConsoleHost') {
 $script:ScriptStartTime = Get-Date
 
 Clear-Host
-Write-Host ('=' * 80) -ForegroundColor Green
+Write-Host ''
+Write-Host ('=' * 80) -ForegroundColor Red
+Write-Host (' ' * 80) -BackgroundColor DarkRed
+Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('                     UN_ANTICHEAT v4.2  |  OFFICIAL PC CHECK'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host (' ' * 80) -BackgroundColor DarkRed
+Write-Host ('  [ 100% OFFLINE  |  READ-ONLY  |  SCREEN-SHARE VERIFICATION ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host " [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally." -ForegroundColor Green
-Write-Host ('=' * 80) -ForegroundColor Green
+Write-Host ('=' * 80) -ForegroundColor DarkRed
 Write-Host ""
 
 # ---------------------------------------------------------------
@@ -488,15 +520,22 @@ function Write-TimelineLine($e) {
     Write-Host (' {0}: {1}' -f $e.Category, $e.Message) -ForegroundColor $tc
 }
 
+function Show-BrandBanner {
+    Write-Host ('=' * 80) -ForegroundColor Red
+    Write-Host (' ' * 80) -BackgroundColor DarkRed
+    Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+    Write-Host ('                     UN_ANTICHEAT v4.2  |  LIVE TOURNAMENT AUDIT'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+    Write-Host ('=' * 80) -ForegroundColor Red
+}
+
 function Show-Header([string]$Title) {
     $bar = '=' * 80
     Write-Host ''
-    Write-Host $bar -ForegroundColor Cyan
-    Write-Host "  UNKNOWN-ANTICHEAT v4.0  |  $Title" -ForegroundColor White
-    Write-Host $bar -ForegroundColor Cyan
+    Show-BrandBanner
+    Write-Host ("  $Title").PadRight(80) -ForegroundColor White -BackgroundColor DarkRed
     Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor Yellow
     Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor Yellow
-    Write-Host $bar -ForegroundColor Cyan
+    Write-Host $bar -ForegroundColor DarkRed
     Write-Host ''
 }
 
@@ -566,6 +605,13 @@ function Get-KernelDriverSuspects {
         $path = Resolve-KernelPath $raw
         if (-not $path) { continue }
         $fileName = [System.IO.Path]::GetFileName($path)
+        $origName = $fileName
+        if (Test-Path -LiteralPath $path) {
+            try {
+                $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+                if ($vi -and $vi.OriginalFilename) { $origName = $vi.OriginalFilename }
+            } catch { }
+        }
         if ($fileName -match '(?i)^(kprocesshacker|PROCEXP\d*)\.sys$') { continue }
         $reason = $null
         $level  = 'CRITICAL'
@@ -577,7 +623,7 @@ function Get-KernelDriverSuspects {
         } elseif ($path -match '(?i)\\(Temp|Downloads|Desktop|AppData)\\') {
             $reason = "Kernel driver '$fileName' loaded from a user/temporary directory"
             $level  = 'CRITICAL'
-        } elseif ($fileName -match $ByovdDriverRegex) {
+        } elseif ($fileName -match $ByovdDriverRegex -or $origName -match $ByovdDriverRegex) {
             if ($sig -and $sig.Valid -and $inSys) {
                 $reason = "Signed dual-use driver '$fileName' loaded (e.g. MSI Afterburner / RGB tool - verify app is open)"
                 $level  = 'INFO'
@@ -698,17 +744,132 @@ function Wait-SingleDesktop {
     while ($true) {
         $d = Get-DisplayInfo
         if ($d.Desktops -le 1) {
-            Write-Host "[OK] Displays: $($d.Physical) physical, mirrored/single desktop." -ForegroundColor Green
+            Write-Host "[OK] Displays verified: $($d.Physical) physical, mirrored/single desktop (1 desktop)." -ForegroundColor Green
             return
         }
-        Write-Host "[!] $($d.Desktops) extended displays detected! Panels can be hidden on a 2nd monitor." -ForegroundColor Yellow
-        $k = Read-Host "Switch displays to Duplicate/Mirror and press R to recheck (or S to continue - logged as REVIEW)"
-        if ($k -match '^[Ss]') {
-            $script:MonitorCheckSkipped = $true
-            Add-Finding 'Display' "Extended multi-monitor setup ($($d.Desktops) desktops) left active at match start - moderator REVIEW" 25 -Level 'WARNING'
+        Write-Host ""
+        Write-Host "  [!] $($d.Desktops) EXTENDED DISPLAYS DETECTED!" -ForegroundColor Black -BackgroundColor Yellow
+        Write-Host "  You MUST switch to ONE monitor or DUPLICATE (Mirror) mode before playing." -ForegroundColor Yellow
+        Write-Host "  (Press Win + P -> Duplicate / PC screen only)" -ForegroundColor Cyan
+        $null = Read-Host "  Press ENTER after fixing displays to recheck"
+    }
+}
+
+function Select-ScanMode {
+    Write-Host ''
+    Write-Host ('=' * 80) -ForegroundColor Cyan
+    Write-Host '  SELECT SCAN MODE' -ForegroundColor White
+    Write-Host ('=' * 80) -ForegroundColor Cyan
+    Write-Host '  [1] SOFT  - Normal mode (Allowlist OFF, fast start, zero background noise)' -ForegroundColor Green
+    Write-Host '  [2] HARD  - Strict Allowlist mode (only approved signed apps allowed)' -ForegroundColor Yellow
+    Write-Host ''
+    while ($true) {
+        $choice = Read-Host '  Type SOFT or HARD (or 1 / 2) and press ENTER'
+        if ($choice -match '^(?i)(2|h|hard)$') {
+            $script:AllowlistMode = $true
+            $script:ModeLabel     = 'HARD (ALLOWLIST)'
+            Write-Host '[MODE] HARD - Strict Allowlist Mode ENABLED.' -ForegroundColor Yellow
+            return
+        }
+        if ($choice -match '^(?i)(1|s|soft)$') {
+            $script:AllowlistMode = $false
+            $script:ModeLabel     = 'SOFT (NORMAL)'
+            Write-Host '[MODE] SOFT - Normal Mode selected.' -ForegroundColor Green
+            return
+        }
+        Write-Host '  Invalid choice. Please type SOFT (1) or HARD (2).' -ForegroundColor Red
+    }
+}
+
+function Test-AppAllowed([string]$ProcName, [string]$Path) {
+    if (-not $Path) {
+        return ($ProcName -match $TrustedSystemRegex)
+    }
+    $sig = Get-DllSignature $Path
+    if (-not $sig.Valid) { return $false }
+    # Always allow Microsoft-signed Windows system processes inside C:\Windows    if ($sig.Signer -match '(?i)Microsoft' -and $Path -match '(?i)^[A-Z]:\\Windows\\') { return $true }
+    # Always allow this PowerShell host itself
+    if ($ProcName -match '(?i)^(powershell|pwsh)$') { return $true }
+    foreach ($app in $AllowedApps) {
+        if (($sig.Signer -match $app.Signer) -and ($Path -match $app.PathRegex)) { return $true }
+    }
+    return $false
+}
+
+function Get-DisallowedProcesses {
+    $bad = @()
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($p.Id -eq $PID -or $p.Id -le 4) { continue }
+        $pPath = $null; try { $pPath = $p.Path } catch { }
+        if (-not (Test-AppAllowed $p.ProcessName $pPath)) {
+            $sigTxt = 'no path/system'
+            if ($pPath) {
+                $s = Get-DllSignature $pPath
+                $sigTxt = if ($s.Valid) { "signed: $($s.Signer)" } else { "unsigned ($($s.Status))" }
+            }
+            $bad += [pscustomobject]@{ Name = $p.ProcessName; PID = $p.Id; Path = $pPath; Sig = $sigTxt }
+        }
+    }
+    return $bad
+}
+
+function Wait-AllowlistClean {
+    if (-not $script:AllowlistMode) { return }
+    while ($true) {
+        Write-Host '[*] Allowlist Mode: scanning running processes...' -ForegroundColor Cyan
+        $bad = @(Get-DisallowedProcesses)
+        if ($bad.Count -eq 0) {
+            Write-Host '[OK] All running processes are in the approved Allowlist!' -ForegroundColor Green
+            return
+        }
+        Write-Host ''
+        Write-Host "  [!] $($bad.Count) non-allowed process(es) running:" -ForegroundColor Yellow
+        foreach ($b in ($bad | Select-Object -First 25)) {
+            Write-Host ("    - {0} (PID {1}) | {2} | {3}" -f $b.Name, $b.PID, $b.Sig, (Hide-User $b.Path)) -ForegroundColor Yellow
+        }
+        if ($bad.Count -gt 25) { Write-Host "    ... and $($bad.Count - 25) more." -ForegroundColor DarkGray }
+        Write-Host ''
+        $ans = Read-Host '  Close these apps and press ENTER to recheck (or type C if Admin approved)'
+        if ($ans -match '^(?i)c$') {
+            Add-Finding 'Allowlist' "Admin continued with $($bad.Count) non-allowed process(es) active" 25 @($bad | ForEach-Object { "$($_.Name) (PID $($_.PID)) | $($_.Sig)" }) -Level 'WARNING'
             return
         }
     }
+}
+
+function Get-BlueStacksConfigHashes {
+    $map = @{}
+    foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
+        $f = Join-Path $d 'bluestacks.conf'
+        if (Test-Path -LiteralPath $f) {
+            try { $map[$f] = (Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+        }
+    }
+    return $map
+}
+
+function Get-ChromeFlagSuspects {
+    $hits = @()
+    try {
+        foreach ($c in @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction Stop)) {
+            $cmd = [string]$c.CommandLine
+            if ($cmd -match '(?i)(--load-extension|--remote-debugging-port)') {
+                $hits += "chrome.exe (PID $($c.ProcessId)): risky flag detected ($($Matches[1]))"
+            }
+        }
+    } catch { }
+    return $hits
+}
+
+function Get-RemoteControlSuspects {
+    $hits = @()
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($p.ProcessName -match $RemoteControlRegex) {
+            $pPath = $null; try { $pPath = $p.Path } catch { }
+            $hits += "$($p.ProcessName).exe (PID $($p.Id)) $(Hide-User $pPath)"
+        }
+    }
+    return $hits
 }
 
 function Get-ActiveAdbSuspects {
@@ -959,11 +1120,24 @@ function Set-CheckStatus([string]$Name, [string]$State) { $script:CheckStatus[$N
 $sessionCode = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 10000)
 Show-Header 'LIVE SCAN STARTED'
 
+Select-ScanMode
+
 Write-Host "[*] Checking display setup..." -ForegroundColor Cyan
 try {
     Wait-SingleDesktop
-    Set-CheckStatus 'Display' $(if ($script:MonitorCheckSkipped) { 'Skipped' } else { 'Ran' })
+    Set-CheckStatus 'Display' 'Ran'
 } catch { Set-CheckStatus 'Display' 'Failed' }
+
+if ($script:AllowlistMode) {
+    try {
+        Wait-AllowlistClean
+        Set-CheckStatus 'Allowlist' 'Ran'
+    } catch { Set-CheckStatus 'Allowlist' 'Failed' }
+} else {
+    Set-CheckStatus 'Allowlist' 'Skipped'
+}
+
+$script:PreBsHashes = Get-BlueStacksConfigHashes
 
 # ---------------------------------------------------------------
 # 5. MIDDLE-GROUND SYSTEM CHECKS (LOW FALSE POSITIVE)
@@ -1137,6 +1311,22 @@ try {
     Set-CheckStatus 'CaptureHidden' 'Ran'
 } catch { Set-CheckStatus 'CaptureHidden' 'Failed' }
 
+try {
+    $chromeFlags = @(Get-ChromeFlagSuspects)
+    if ($chromeFlags.Count -gt 0) {
+        Add-Finding 'ChromeFlags' "Risky Chrome startup flag(s) detected: $($chromeFlags.Count)" 60 $chromeFlags -Level 'CRITICAL'
+    }
+    Set-CheckStatus 'ChromeFlags' 'Ran'
+} catch { Set-CheckStatus 'ChromeFlags' 'Failed' }
+
+try {
+    $rcTools = @(Get-RemoteControlSuspects)
+    if ($rcTools.Count -gt 0) {
+        Add-Finding 'RemoteControl' "Remote-control app(s) active: $($rcTools.Count)" 30 $rcTools -Level 'WARNING'
+    }
+    Set-CheckStatus 'RemoteControl' 'Ran'
+} catch { Set-CheckStatus 'RemoteControl' 'Failed' }
+
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
 # ---------------------------------------------------------------
@@ -1164,6 +1354,12 @@ $checks = [ordered]@{
     DllInjection      = 'Injected / proxy DLLs inside Emulator'
     Overlay           = 'Click-through overlay windows'
     CaptureHidden     = 'Capture-hidden windows (WDA_EXCLUDEFROMCAPTURE)'
+    Allowlist         = 'Allowlist mode (strict approved apps)'
+    ChromeFlags       = 'Chrome risky flags (--load-extension / debugging)'
+    RemoteControl     = 'Remote-control tools (AnyDesk/TeamViewer/etc.)'
+    ConfigIntegrity   = 'Emulator config hash (bluestacks.conf)'
+    NewFiles          = 'New executables/DLLs/scripts during match'
+    ProcessTrace      = 'Real-time new process trace'
 }
 
 function Write-ChecksRanTable {
@@ -1342,7 +1538,15 @@ function Get-ScanIntegrity {
 
 function Invoke-PostMatchRecheck {
     Write-Host "[*] Running post-match forensic re-check..." -ForegroundColor Cyan
-    # BAM post-match re-check skipped by middle-ground policy (reduces installer false positives)
+    # Check bluestacks.conf SHA-256 hash against match start
+    try {
+        $postBsHashes = Get-BlueStacksConfigHashes
+        foreach ($f in $script:PreBsHashes.Keys) {
+            if ($postBsHashes.ContainsKey($f) -and $postBsHashes[$f] -ne $script:PreBsHashes[$f]) {
+                Add-Timeline 'CRITICAL' 'ConfigIntegrity' "bluestacks.conf CHANGED during the match! ($f)"
+            }
+        }
+    } catch { }
     try {
         $from = $script:MatchStartTime.AddMinutes(-1)
         foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $from } -ErrorAction SilentlyContinue)) {
@@ -1441,13 +1645,49 @@ if ($script:EmuEverSeen) {
 }
 
 Write-Host ''
-Write-Host " MATCH MONITORING STARTED AUTOMATICALLY at $(Get-Now)   |   SESSION #$sessionCode " -ForegroundColor Black -BackgroundColor Green
+Write-Host ('#' * 80) -ForegroundColor Green
 Write-Host ''
-Write-Host " 1. Moderators: read the PRE-MATCH SCAN RESULT above (scroll up if needed)." -ForegroundColor Yellow
-Write-Host " 2. Player: MINIMIZE this window now and start your match." -ForegroundColor Green
-Write-Host " 3. Do NOT close this window. Closing it ends the audit and changes the session code." -ForegroundColor Yellow
-Write-Host " 4. After the match: RESTORE this window and press 'Q' to show the audit report." -ForegroundColor Green
+Write-Host '        ===============================================================' -ForegroundColor Green
+Write-Host '        |                                                             |' -ForegroundColor Green
+Write-Host '        |          NOW YOU CAN START PLAYING THE GAME!                |' -ForegroundColor White -BackgroundColor DarkGreen
+Write-Host '        |                                                             |' -ForegroundColor Green
+Write-Host '        ===============================================================' -ForegroundColor Green
 Write-Host ''
+Write-Host ("   MODE: {0}   |   SESSION: #{1}   |   STARTED: {2}" -f $script:ModeLabel, $sessionCode, (Get-Now)) -ForegroundColor Black -BackgroundColor Green
+Write-Host ''
+Write-Host "   1. Moderators: check the PRE-MATCH RESULT above (scroll up if needed)." -ForegroundColor Yellow
+Write-Host "   2. Player: MINIMIZE this window now and start playing." -ForegroundColor Green
+Write-Host "   3. Do NOT close this window. Keep it running during the entire match." -ForegroundColor Yellow
+Write-Host "   4. After the match: RESTORE this window and press 'Q' for the report." -ForegroundColor Green
+Write-Host ('#' * 80) -ForegroundColor Green
+Write-Host ''
+
+# Real-time process start trace (catches short-lived injectors between 10s scans)
+$script:ProcTraceActive = $false
+try {
+    Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier 'UN_ProcStart' -ErrorAction Stop | Out-Null
+    $script:ProcTraceActive = $true
+    Set-CheckStatus 'ProcessTrace' 'Ran'
+} catch {
+    Set-CheckStatus 'ProcessTrace' 'Skipped'
+}
+
+# FileSystemWatcher for new .exe/.dll/.sys/.bat/.ps1/.apk during match
+$script:FileWatchers = @()
+try {
+    $watchPaths = @($env:TEMP, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), $env:APPDATA, $env:LOCALAPPDATA) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+    foreach ($wp in $watchPaths) {
+        $fsw = New-Object System.IO.FileSystemWatcher
+        $fsw.Path = $wp
+        $fsw.IncludeSubdirectories = $false
+        $fsw.EnableRaisingEvents = $true
+        Register-ObjectEvent -InputObject $fsw -EventName Created -SourceIdentifier ("UN_FSW_" + ($script:FileWatchers.Count)) | Out-Null
+        $script:FileWatchers += $fsw
+    }
+    Set-CheckStatus 'NewFiles' 'Ran'
+} catch {
+    Set-CheckStatus 'NewFiles' 'Skipped'
+}
 
 $endedNormally = $false
 $nextScan      = (Get-Date).AddSeconds($WatchdogSeconds)
@@ -1479,6 +1719,47 @@ try {
         }
         if ($endedNormally) { break }
 
+        # Process real-time Win32_ProcessStartTrace events
+        if ($script:ProcTraceActive) {
+            foreach ($ev in @(Get-Event -SourceIdentifier 'UN_ProcStart' -ErrorAction SilentlyContinue)) {
+                try {
+                    $pn = [string]$ev.SourceEventArgs.NewEvent.ProcessName
+                    $ppid = [int]$ev.SourceEventArgs.NewEvent.ProcessID
+                    $base = [System.IO.Path]::GetFileNameWithoutExtension($pn)
+                    if ($base -match $LolBinRegex -and $ppid -ne $PID) {
+                        $cmd = ''
+                        try { $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$ppid" -ErrorAction SilentlyContinue).CommandLine } catch { }
+                        Add-Timeline 'WARNING' 'ProcessTrace' "Risky LOLBin started mid-match: $pn (PID $ppid) $cmd"
+                    } elseif ($base -match $RemoteControlRegex) {
+                        Add-Timeline 'WARNING' 'RemoteControl' "Remote-control app started mid-match: $pn (PID $ppid)"
+                    } elseif ($script:AllowlistMode -and $ppid -ne $PID) {
+                        $gp = Get-Process -Id $ppid -ErrorAction SilentlyContinue
+                        $gPath = $null; try { $gPath = $gp.Path } catch { }
+                        if ($gPath -and (-not (Test-AppAllowed $base $gPath))) {
+                            Add-Timeline 'WARNING' 'Allowlist' "Non-allowed process launched mid-match: $pn (PID $ppid) $(Hide-User $gPath)"
+                            Write-Host ''
+                            Write-Badge 'WARNING' "Non-allowed process launched mid-match: $pn (PID $ppid)"
+                        }
+                    }
+                } catch { }
+                Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
+            }
+        }
+
+        # Process real-time FileSystemWatcher events
+        for ($wi = 0; $wi -lt $script:FileWatchers.Count; $wi++) {
+            foreach ($fe in @(Get-Event -SourceIdentifier ("UN_FSW_$wi") -ErrorAction SilentlyContinue)) {
+                try {
+                    $fp = [string]$fe.SourceEventArgs.FullPath
+                    $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
+                    if ($WatchFileExts -contains $ext) {
+                        Add-Timeline 'WARNING' 'NewFiles' "New file created mid-match: $(Hide-User $fp)"
+                    }
+                } catch { }
+                Remove-Event -EventIdentifier $fe.EventIdentifier -ErrorAction SilentlyContinue
+            }
+        }
+
         if ((Get-Date) -ge $nextScan) {
             Clear-StatusLine
             Invoke-WatchdogScan
@@ -1490,6 +1771,11 @@ try {
         Update-StatusLine $left
     }
 } finally {
+    try { Unregister-Event -SourceIdentifier 'UN_ProcStart' -ErrorAction SilentlyContinue } catch { }
+    for ($wi = 0; $wi -lt $script:FileWatchers.Count; $wi++) {
+        try { Unregister-Event -SourceIdentifier ("UN_FSW_$wi") -ErrorAction SilentlyContinue } catch { }
+        try { $script:FileWatchers[$wi].Dispose() } catch { }
+    }
     $script:MatchEndTime = Get-Date
     [void][AcNative]::RestoreConsoleMode()
     if ($endedNormally) { Add-Timeline 'INFO' 'Session' "Match ended - 'Q' pressed (normal)" }
