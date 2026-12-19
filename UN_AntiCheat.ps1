@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.5 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
+ UN_AntiCheat.ps1  (v4.6 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -42,7 +42,7 @@ $ScanTolerance       = 0.80   # Completed scans must be >= 80% of expected scans
 $StallThresholdSec   = 30     # Gap longer than this = frozen/suspended
 
 # Unsigned files under these path prefixes are tolerated by overlay / handle checks
-$UnsignedAllowList = @() # Path-prefix trust removed in v4.5 (signature-based trust only)
+$UnsignedAllowList = @() # Path-prefix trust removed in v4.6 (signature-based trust only)
 # Exact known unsigned CEF browser DLLs inside BlueStacks 4 (CefData only)
 $KnownUnsignedCefRegex = '(?i)^C:\\ProgramData\\BlueStacks\\CefData\\(libcef|chrome_elf)\.dll$'
 
@@ -62,11 +62,10 @@ $BamIgnoreRegex = '(?i)(' + ($BamIgnorePatterns -join '|') + ')'
 # Defender exclusion rules
 $DefenderPlatformRegex   = '(?i)^[A-Z]:\\((Program Files( \(x86\))?|ProgramData)\\)?(BlueStacks[^\\]*|MSI App Player|LDPlayer[^\\]*|Microvirt|Steam|SteamLibrary|Epic Games|Riot Games)(\\|$)'
 $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|$)'
-$DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spoof|panel)'
 
 # Processes allowed to hold memory handles to Emulator processes
-$TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*|dnplayer|LdVBoxHeadless|LdVBoxSVC|MEmu.*|VBoxSVC)$'
-$TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam|MedalEncoder|ProcessLasso|ProcessGovernor)$'
+# Path-less fallback restricted ONLY to protected Windows kernel/system processes
+$TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|MsMpEng|vmmem.*)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
 $TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Bitsum LLC|Bitsum Technologies|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$)'
 
@@ -101,7 +100,6 @@ $WatchFileExts      = @('.exe', '.dll', '.sys', '.bat', '.ps1', '.apk')
 # ---------------------------------------------------------------
 # Known vulnerable drivers commonly abused by kernel cheats (BYOVD)
 $ByovdDriverRegex = '(?i)^(iqvw64e|iqvw64|dbutil_2_3|ene|zam64|zamguard64|gdrv|rtcore64|atszio64|cpuz141|msio64|winring0x64|phymemx64|asio|hw|glckio2|ntiolib_x64)\.sys$'
-$CheatDriverRegex = '(?i)(cheat|bypass|spoofer|kdmapper|drvmap|vanguard_bypass|aimbot)'
 
 # ---------------------------------------------------------------
 # LOADED-DLL INSPECTION SETTINGS
@@ -128,7 +126,6 @@ $EmulatorSignerRegex   = '(?i)(BlueStack|MICRO-STAR|\bMSI\b|XuanZhi|LDPlayer|Mic
 
 $GraphicsProxyRegex  = '(?i)^(opengl32|d3d11|d3d9|dxgi|glew32)\.dll$'
 $GraphicsSignerRegex = '(?i)(Microsoft|BlueStack|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b)'
-$KnownCheatDllRegex  = '(?i)(cheat|chams|wall[-_ ]?hack|aim[-_ ]?bot|injector|inject[-_]?dll)'
 $KnownGoodDllHashes  = @()
 
 # ---------------------------------------------------------------
@@ -182,7 +179,7 @@ function Show-IntroAnimation {
     $pad = ' ' * 80
     $l1  = '                                W E L C O M E   T O'.PadRight(80)
     $l2  = '            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)
-    $l3  = '                   OFFICIAL TOURNAMENT PC CHECK  |  v4.5'.PadRight(80)
+    $l3  = '                   OFFICIAL TOURNAMENT PC CHECK  |  v4.6'.PadRight(80)
 
     # Fade-in sweep (DarkRed -> Red -> crisp White on DarkRed)
     $frames = @(
@@ -242,7 +239,7 @@ Clear-Host
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host (' ' * 80) -BackgroundColor DarkRed
 Write-Host ('            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.5 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.6 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -577,7 +574,7 @@ function Show-BrandBanner {
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host (' ' * 80) -BackgroundColor DarkRed
     Write-Host ('            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.5 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+    Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.6 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -677,14 +674,12 @@ function Get-KernelDriverSuspects {
         if ($isKnownDiag -and $inSys -and $sig -and $sig.Valid) {
             $reason = "Signed diagnostic/process driver '$fileName' loaded (verify tool is not misused)"
             $level  = 'INFO'
-        } elseif ($fileName -match $CheatDriverRegex) {
-            $reason = "Suspicious cheat/spoofer kernel driver name '$fileName' loaded"
-            $level  = 'CRITICAL'
+
         } elseif ($path -match '(?i)\\(Temp|Downloads|Desktop|AppData)\\') {
             $reason = "Kernel driver '$fileName' loaded from a user/temporary directory"
             $level  = 'CRITICAL'
         } elseif ($fileName -match $ByovdDriverRegex -or $origName -match $ByovdDriverRegex) {
-            $ownerRunning = (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)(MSIAfterburner|RTSS|RGBFusion|ArmouryCrate|iCUE|HWiNFO|CPUZ|DragonCenter|MSI\.CentralServer)' }).Count -gt 0)
+            $ownerRunning = (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)(MSIAfterburner|RTSS|RGBFusion|ArmouryCrate|iCUE|HWiNFO|CPUZ|DragonCenter|MSI\.CentralServer)' -and $_.Path -and (Get-DllSignature $_.Path).Valid }).Count -gt 0)
             if ($sig -and $sig.Valid -and $inSys -and $ownerRunning) {
                 $reason = "Signed dual-use driver '$fileName' loaded (owning utility running - INFO)"
                 $level  = 'INFO'
@@ -1136,9 +1131,7 @@ function Get-DllSuspects {
                 }
             } else {
                 $sig = Get-DllSignature $path
-                if ($dllName -match $KnownCheatDllRegex) {
-                    $reason = "Known hook/cheat DLL name '$dllName' loaded into $($emu.ProcessName).exe"
-                } elseif ($sig.Status -eq 'FileNotFound') {
+                if ($sig.Status -eq 'FileNotFound') {
                     $reason = "Module '$dllName' loaded in $($emu.ProcessName).exe but missing on disk"
                 } elseif (-not $sig.Valid) {
                     $kind = if ($isProxy) { 'Graphics proxy DLL' } else { 'DLL' }
@@ -1214,7 +1207,6 @@ function Test-RiskyExclusion([string]$Entry) {
     if ($p -match $DefenderPlatformRegex)   { return $false }
     if ($p -match $DefenderUserFolderRegex) { return $true }
     if ($p -match '(?i)\.exe$')             { return $true }
-    if ($p -match $DefenderToolNameRegex)   { return $true }
     return ($p -notmatch '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\))\\.+')
 }
 
@@ -1465,7 +1457,17 @@ try {
     }
 } catch { Set-CheckStatus 'DllInjection' 'Failed' }
 
-$ahk = @($procs | Where-Object { $_.ProcessName -like 'AutoHotkey*' })
+$ahk = @($procs | Where-Object {
+    if ($_.ProcessName -like 'AutoHotkey*') { return $true }
+    $ap = $null; try { $ap = $_.Path } catch { }
+    if ($ap) {
+        try {
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ap)
+            if ($vi.OriginalFilename -match '(?i)AutoHotkey' -or $vi.ProductName -match '(?i)AutoHotkey') { return $true }
+        } catch { }
+    }
+    return $false
+})
 if ($ahk.Count -gt 0) { Add-Finding 'Macro' "AutoHotkey running ($($ahk.Count) instance(s))" $W.AutoHotkey }
 Set-CheckStatus 'Macro' 'Ran'
 Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or (Test-Path 'C:\LDPlayer')) { 'Ran' } else { 'Skipped' })
@@ -1684,7 +1686,17 @@ function Invoke-WatchdogScan {
     }
 
     # 3. AutoHotkey launched mid-match
-    foreach ($p in @(Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue)) {
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        if ($_.ProcessName -like 'AutoHotkey*') { return $true }
+        $ap = $null; try { $ap = $_.Path } catch { }
+        if ($ap) {
+            try {
+                $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ap)
+                if ($vi.OriginalFilename -match '(?i)AutoHotkey' -or $vi.ProductName -match '(?i)AutoHotkey') { return $true }
+            } catch { }
+        }
+        return $false
+    })) {
         $key = $null; try { $key = "ahk:$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
         if ($alerted.ContainsKey($key)) { continue }
         $alerted[$key] = $true
