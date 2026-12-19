@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.8 - PRE-MATCH ADB ANDROID INSPECTOR & ADB LOCKDOWN)
+ UN_AntiCheat.ps1  (v4.9 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -29,6 +29,15 @@
      and verifies ADB config/ports/processes are OFF before proceeding.
    - LIVE MID-MATCH ADB WATCHDOG: Immediately alerts if ADB is re-enabled mid-match.
    - MEMU CONFIG CHECK: Inspects MEmu VM configs for root/ADB flags.
+ v4.9 UPGRADES
+   - MOBILE / LAN / USB LINK CHECK: Detects USB-debugging phones, LAN/WiFi
+     inbound connections to ADB ports, and phone-mirror apps (scrcpy/Vysor/etc.).
+   - IMGUI, DEBUGGER, DSE & DMA CHECKS: Detects ImGui cheat menu windows,
+     attached debuggers (emulator or scanner), Driver Signature Enforcement OFF,
+     and Xilinx FPGA DMA cards (PCI\VEN_10EE).
+   - SELF-PROTECTION & CLOCK DRIFT: Detects untrusted write handles to scanner,
+     system clock tampering (Stopwatch vs UTC), timeout-safe ADB execution, and
+     BelowNormal priority so game FPS is unaffected.
 =====================================================================
 #>
 
@@ -100,7 +109,7 @@ $AllowedApps = @(
     @{ Name='Intel';          Signer='Intel';                PathRegex='^C:\\(Program Files|Windows)\\' }
 )
 
-$RemoteControlRegex = '(?i)^(AnyDesk|TeamViewer.*|remoting_host|RustDesk|parsecd|parsec|UltraViewer.*|Supremo)$'
+$RemoteControlRegex = '(?i)^(AnyDesk|TeamViewer.*|remoting_host|RustDesk|parsecd|parsec|UltraViewer.*|Supremo|scrcpy.*|vysor.*|airdroid.*|apowermirror.*|letsview.*|mobizen.*|spacedesk.*)$'
 $LolBinRegex        = '(?i)^(cmd|wscript|cscript|mshta|regsvr32|rundll32|powershell|pwsh|msiexec)$'
 $WatchFileExts      = @('.exe', '.dll', '.sys', '.bat', '.ps1', '.apk')
 
@@ -181,6 +190,7 @@ if ($Host.Name -ne 'ConsoleHost') {
 }
 
 $script:ScriptStartTime = Get-Date
+try { (Get-Process -Id $PID -ErrorAction Stop).PriorityClass = 'BelowNormal' } catch { }
 
 # Smooth startup intro animation (pure PowerShell, works on PS 5.1 & Windows Terminal)
 function Show-IntroAnimation {
@@ -249,7 +259,7 @@ Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ 
 Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
 Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
 Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.8  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -278,6 +288,8 @@ public static class AcNative
     static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern uint QueryDosDevice(string dev, StringBuilder buf, int max);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CheckRemoteDebuggerPresent(IntPtr h, ref bool present);
 
     [DllImport("psapi.dll", SetLastError = true)]
     static extern bool EnumDeviceDrivers([Out] IntPtr[] lpImageBase, uint cb, out uint lpcbNeeded);
@@ -291,6 +303,8 @@ public static class AcNative
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassNameW(IntPtr h, StringBuilder sb, int max);
 
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetStdHandle(int nStdHandle);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetConsoleMode(IntPtr h, out uint mode);
@@ -433,6 +447,90 @@ public static class AcNative
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
                 pids.Add((int)pid);
+            }
+            return true;
+        }, IntPtr.Zero);
+        var res = new int[pids.Count];
+        pids.CopyTo(res);
+        return res;
+    }
+
+    public static bool IsProcessDebugged(int pid)
+    {
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            bool present = false;
+            return CheckRemoteDebuggerPresent(h, ref present) && present;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static int[] FindWriteHandleOwners(int targetPid)
+    {
+        var owners = new HashSet<int>();
+        IntPtr mine = OpenProcess(0x1000, false, targetPid);
+        if (mine == IntPtr.Zero) return new int[0];
+        int ourPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+        int size = 0x200000;
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            int ret, st;
+            while ((st = NtQuerySystemInformation(64, buf, size, out ret)) == unchecked((int)0xC0000004))
+            {
+                Marshal.FreeHGlobal(buf);
+                size = Math.Max(size * 2, ret + 0x10000);
+                buf = Marshal.AllocHGlobal(size);
+            }
+            if (st != 0) return new int[0];
+
+            long count = Marshal.ReadIntPtr(buf).ToInt64();
+            const int header = 16, entry = 40;
+            IntPtr obj = IntPtr.Zero;
+            for (long i = 0; i < count; i++)
+            {
+                int b = header + (int)(i * entry);
+                int pid = (int)Marshal.ReadIntPtr(buf, b + 8).ToInt64();
+                IntPtr hv = Marshal.ReadIntPtr(buf, b + 16);
+                if (pid == ourPid && hv == mine) { obj = Marshal.ReadIntPtr(buf, b); break; }
+            }
+            if (obj == IntPtr.Zero) return new int[0];
+
+            for (long i = 0; i < count; i++)
+            {
+                int b = header + (int)(i * entry);
+                if (Marshal.ReadIntPtr(buf, b) != obj) continue;
+                int pid = (int)Marshal.ReadIntPtr(buf, b + 8).ToInt64();
+                uint access = (uint)Marshal.ReadInt32(buf, b + 24);
+                // 0x28 = PROCESS_VM_WRITE (0x20) | PROCESS_VM_OPERATION (0x08)
+                if (pid != ourPid && pid != targetPid && (access & 0x28) != 0) owners.Add(pid);
+            }
+        }
+        finally { Marshal.FreeHGlobal(buf); CloseHandle(mine); }
+        var res = new int[owners.Count];
+        owners.CopyTo(res);
+        return res;
+    }
+
+    public static int[] FindImGuiWindows()
+    {
+        var pids = new HashSet<int>();
+        var sb = new StringBuilder(256);
+        EnumWindows(delegate (IntPtr h, IntPtr l)
+        {
+            if (!IsWindowVisible(h)) return true;
+            sb.Clear();
+            if (GetClassNameW(h, sb, sb.Capacity) > 0)
+            {
+                string cls = sb.ToString();
+                if (cls.IndexOf("imgui", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    pids.Add((int)pid);
+                }
             }
             return true;
         }, IntPtr.Zero);
@@ -587,7 +685,7 @@ function Show-BrandBanner {
     Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
     Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
     Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.8  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -1145,7 +1243,119 @@ function Get-ActiveAdbSuspects {
 }
 
 
-# --- Pre-Match Android-Side ADB Inspector & Lockdown (v4.8) ---
+
+function Invoke-ExeTimeout([string]$Exe, [string]$Arguments, [int]$TimeoutMs = 8000) {
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Exe
+        $psi.Arguments = $Arguments
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $pr.StandardOutput.ReadToEndAsync()
+        $null = $pr.StandardError.ReadToEndAsync()
+        if (-not $pr.WaitForExit($TimeoutMs)) {
+            try { $pr.Kill() } catch { }
+            return $null
+        }
+        return $outTask.Result
+    } catch { return $null }
+}
+
+function Get-MobileLinkSuspects {
+    $hits = @()
+    # 1. USB-connected Android phone in ADB / USB-Debugging mode
+    try {
+        $usbDevs = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass='AndroidUsbDeviceClass' OR Name LIKE '%ADB Interface%'" -ErrorAction Stop)
+        foreach ($d in $usbDevs) {
+            $hits += "USB Android ADB phone connected: $($d.Name) [$($d.DeviceID)]"
+        }
+    } catch { }
+    # 2. Inbound LAN/WiFi device connected to local ADB ports (remote mobile panel)
+    try {
+        $lanRx = '^(::ffff:)?(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)'
+        $conns = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object {
+            ($_.LocalPort -eq 5037 -or ($_.LocalPort -ge 5554 -and $_.LocalPort -le 5585) -or $_.LocalPort -eq 21503) -and
+            ($_.RemoteAddress -match $lanRx)
+        })
+        foreach ($c in $conns) {
+            $op = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+            $pn = if ($op) { $op.ProcessName } else { "PID $($c.OwningProcess)" }
+            $hits += "LAN/WiFi device $($c.RemoteAddress) connected to ADB port $($c.LocalPort) ($pn)"
+        }
+    } catch { }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-ImGuiSuspects {
+    $out = @()
+    foreach ($imPid in [AcNative]::FindImGuiWindows()) {
+        if ($imPid -eq $PID) { continue }
+        $op = Get-Process -Id $imPid -ErrorAction SilentlyContinue
+        if (-not $op) { continue }
+        $opPath = $null; try { $opPath = $op.Path } catch { }
+        $isUnsigned = $false
+        $sigTxt = 'unknown'
+        if ($opPath) {
+            $sig = Get-DllSignature $opPath
+            if ($sig.Valid -and ($sig.Signer -match $TrustedSignerRegex)) { continue }
+            $isUnsigned = (-not $sig.Valid)
+            $sigTxt = if ($sig.Valid) { "signed: $($sig.Signer)" } else { "unsigned ($($sig.Status))" }
+        }
+        $start = 0; try { $start = $op.StartTime.Ticks } catch { }
+        $out += [pscustomobject]@{
+            Key      = "imgui:$($op.ProcessName):$($op.Id):$start"
+            Name     = $op.ProcessName
+            ProcId   = $op.Id
+            Path     = $opPath
+            Unsigned = $isUnsigned
+            Detail   = "ImGui window detected (common cheat menu framework): '$($op.ProcessName)' (PID $($op.Id)) [$sigTxt] $(Hide-User $opPath)"
+        }
+    }
+    return $out
+}
+
+function Get-SelfIntegritySuspects {
+    $out = @()
+    # 1. Debugger attached to our own scanner
+    try {
+        if ([AcNative]::IsProcessDebugged($PID)) {
+            $out += [pscustomobject]@{ Key = 'self:dbg'; Name = 'SelfDebugger'; ProcId = $PID; Path = $null; Detail = 'Debugger attached to UN_AntiCheat scanner process!' }
+        }
+    } catch { }
+    # 2. Debugger attached to any running emulator
+    foreach ($emu in (Get-RunningEmulators)) {
+        try {
+            if ([AcNative]::IsProcessDebugged($emu.Id)) {
+                $out += [pscustomobject]@{ Key = "emudbg:$($emu.Id)"; Name = $emu.ProcessName; ProcId = $emu.Id; Path = $null; Detail = "Debugger attached to Emulator $($emu.ProcessName).exe (PID $($emu.Id))!" }
+            }
+        } catch { }
+    }
+    # 3. Untrusted non-parent process holding WRITE/OPERATION handle to our scanner
+    $parentPid = -1
+    try { $parentPid = [int](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+    foreach ($ownerPid in [AcNative]::FindWriteHandleOwners($PID)) {
+        if ($ownerPid -le 4 -or $ownerPid -eq $PID) { continue }
+        $op = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+        if (-not $op) { continue }
+        $opPath = $null; try { $opPath = $op.Path } catch { }
+        if (Test-TrustedHandleOwner $op $opPath) { continue }
+        if ($ownerPid -eq $parentPid -and $opPath -and (Get-DllSignature $opPath).Valid) { continue }
+        $start = 0; try { $start = $op.StartTime.Ticks } catch { }
+        $out += [pscustomobject]@{
+            Key    = "selfmem:$($op.ProcessName):$($op.Id):$start"
+            Name   = $op.ProcessName
+            ProcId = $op.Id
+            Path   = $opPath
+            Detail = "'$($op.ProcessName)' (PID $($op.Id)) holds WRITE/OPERATION memory handle to UN_AntiCheat scanner! [$(Hide-User $opPath)]"
+        }
+    }
+    return $out
+}
+
+# --- Pre-Match Android-Side ADB Inspector & Lockdown (v4.9) ---
 $AndroidSuspiciousPkgRegex = '(?i)(nexora|shizuku|magisk|kernelsu|\bksu\b|apatch|gameguardian|catch\.me\.if\.you\.can|virtual|parallel\.space|dualspace|vphone|vmos|xposed|lsposed|frida|luckypatcher|chelpus|injector|modmenu|aimbot|headshot|autoclicker|gg\.|ffpanel|panel)'
 $AndroidOverlayIgnoreRegex = '(?i)^(com\.android\.|android$|com\.google\.|com\.bluestacks\.|com\.uncube\.|com\.ldmnq\.|com\.microvirt\.|com\.dts\.freefire|com\.garena\.)'
 
@@ -1244,7 +1454,7 @@ function Wait-AdbDisabled([string]$AdbExe) {
         }
         # Ensure our own temporary adb daemon is stopped before checking
         if ($AdbExe) {
-            try { & $AdbExe kill-server 2>$null | Out-Null } catch { }
+            $null = Invoke-ExeTimeout $AdbExe 'kill-server' 4000
             Start-Sleep -Milliseconds 600
         }
         $stillOn = @(Test-AdbStillEnabled)
@@ -1261,7 +1471,7 @@ function Wait-AdbDisabled([string]$AdbExe) {
 function Invoke-PreMatchAdbAudit {
     Write-Host ''
     Write-Host ('=' * 80) -ForegroundColor Cyan
-    Write-Host '  PRE-MATCH ANDROID-SIDE ADB INSPECTOR (v4.8)' -ForegroundColor White
+    Write-Host '  PRE-MATCH ANDROID-SIDE ADB INSPECTOR (v4.9)' -ForegroundColor White
     Write-Host ('=' * 80) -ForegroundColor DarkCyan
     Write-Host '  Scans inside Emulator Android OS for: Cheat/Panel APKs, Modded Free Fire,' -ForegroundColor Gray
     Write-Host '  hidden KernelSU/Magisk/su Root, and Android Overlay permissions.' -ForegroundColor Gray
@@ -1288,12 +1498,13 @@ function Invoke-PreMatchAdbAudit {
         Write-Host "  [*] Using ADB binary: $(Hide-User $adbExe)" -ForegroundColor Cyan
         Write-Host '  [*] Connecting to local Emulator ADB...' -ForegroundColor Cyan
 
-        try { & $adbExe start-server 2>$null | Out-Null } catch { }
+        $null = Invoke-ExeTimeout $adbExe 'start-server' 6000
         foreach ($port in (Get-EmulatorAdbPorts)) {
-            try { & $adbExe connect "127.0.0.1:$port" 2>$null | Out-Null } catch { }
+            $null = Invoke-ExeTimeout $adbExe ("connect 127.0.0.1:$port") 2500
         }
 
-        $devLines = @(& $adbExe devices 2>$null | Where-Object { $_ -match '\s+device$' })
+        $devOut = Invoke-ExeTimeout $adbExe 'devices' 5000
+        $devLines = @(if ($devOut) { ($devOut -split "`r?`n") | Where-Object { $_ -match '\s+device$' } })
         if ($devLines.Count -eq 0) {
             Write-Host ''
             Write-Host '  [!] No online Emulator ADB device found!' -ForegroundColor Red
@@ -1308,7 +1519,8 @@ function Invoke-PreMatchAdbAudit {
             Write-Host "  [*] Scanning Android OS on [$ser]..." -ForegroundColor Cyan
 
             # 1. Third-party installed packages (pm list packages -3)
-            $pkgsRaw = @(& $adbExe -s $ser shell pm list packages -3 2>$null)
+            $pkgsOut = Invoke-ExeTimeout $adbExe ("-s $ser shell pm list packages -3") 10000
+            $pkgsRaw = @(if ($pkgsOut) { $pkgsOut -split "`r?`n" })
             $pkgs = @($pkgsRaw | ForEach-Object { ($_ -replace '^package:', '').Trim() } | Where-Object { $_ })
             $suspPkgs = @($pkgs | Where-Object { $_ -match $AndroidSuspiciousPkgRegex })
             $otherPkgs = @($pkgs | Where-Object { $_ -notmatch '(?i)^com\.dts\.freefire' -and $_ -notmatch $AndroidSuspiciousPkgRegex })
@@ -1327,16 +1539,19 @@ function Invoke-PreMatchAdbAudit {
             if ($ffPkgs.Count -eq 0) {
                 Add-Finding 'AndroidAdb' "Free Fire / Free Fire Max package not found in [$ser] (INFO)" 0 -Level 'INFO'
             } else {
-                $pkgWithInst = @(& $adbExe -s $ser shell pm list packages -i 2>$null)
+                $instOut = Invoke-ExeTimeout $adbExe ("-s $ser shell pm list packages -i") 10000
+                $pkgWithInst = @(if ($instOut) { $instOut -split "`r?`n" })
                 foreach ($ff in $ffPkgs) {
                     $instLine = $pkgWithInst | Where-Object { $_ -match ("package:" + [regex]::Escape($ff) + "\b") } | Select-Object -First 1
                     $installer = 'unknown'
                     if ($instLine -match 'installer=(\S+)') { $installer = $Matches[1] }
-                    $apkPathLine = (& $adbExe -s $ser shell pm path $ff 2>$null | Select-Object -First 1)
+                    $apkPathOut = Invoke-ExeTimeout $adbExe ("-s $ser shell pm path $ff") 6000
+                    $apkPathLine = if ($apkPathOut) { ($apkPathOut -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1) } else { $null }
                     $apkPath = if ($apkPathLine) { ($apkPathLine -replace '^package:', '').Trim() } else { '' }
                     $apkHash = ''
                     if ($apkPath) {
-                        $hOut = (& $adbExe -s $ser shell sha256sum $apkPath 2>$null | Select-Object -First 1)
+                        $hOutRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell sha256sum $apkPath") 10000
+                        $hOut = if ($hOutRaw) { ($hOutRaw -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1) } else { '' }
                         if ($hOut -match '^([0-9a-fA-F]{64})') { $apkHash = $Matches[1].Substring(0, 16) + '...' }
                     }
                     if ($installer -ne 'com.android.vending') {
@@ -1349,13 +1564,15 @@ function Invoke-PreMatchAdbAudit {
 
             # 3. Hidden Root / KernelSU / Magisk / su binary check
             $rootCmd = 'for p in /system/bin/su /system/xbin/su /sbin/su /vendor/bin/su /data/adb/ksu /data/adb/magisk /data/adb/ap /data/adb/modules; do if [ -e $p ]; then echo FOUND:$p; fi; done; which su 2>/dev/null'
-            $rootOut = @(& $adbExe -s $ser shell $rootCmd 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(FOUND:|/)' } | Select-Object -Unique)
+            $rootRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $rootCmd") 8000
+            $rootOut = @(if ($rootRaw) { ($rootRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(FOUND:|/)' } | Select-Object -Unique })
             if ($rootOut.Count -gt 0) {
                 Add-Finding 'AndroidAdb' "Hidden Root / su / KernelSU / Magisk detected inside Emulator [$ser]" 60 $rootOut -Level 'CRITICAL'
             }
 
             # 4. Android Overlay Permission (SYSTEM_ALERT_WINDOW)
-            $ovOut = @(& $adbExe -s $ser shell appops query-op SYSTEM_ALERT_WINDOW allow 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Error' -and $_ -notmatch $AndroidOverlayIgnoreRegex })
+            $ovRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell appops query-op SYSTEM_ALERT_WINDOW allow") 8000
+            $ovOut = @(if ($ovRaw) { ($ovRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Error' -and $_ -notmatch $AndroidOverlayIgnoreRegex } })
             if ($ovOut.Count -gt 0) {
                 Add-Finding 'AndroidAdb' "Android overlay permission (SYSTEM_ALERT_WINDOW) granted to 3rd-party app(s) in [$ser]: $($ovOut.Count)" 30 $ovOut -Level 'WARNING'
             }
@@ -1363,8 +1580,8 @@ function Invoke-PreMatchAdbAudit {
 
         # Clean up temporary ADB connection & daemon
         Write-Host '  [*] Android scan complete. Stopping temporary ADB daemon...' -ForegroundColor Cyan
-        try { & $adbExe disconnect 2>$null | Out-Null } catch { }
-        try { & $adbExe kill-server 2>$null | Out-Null } catch { }
+        $null = Invoke-ExeTimeout $adbExe 'disconnect' 4000
+        $null = Invoke-ExeTimeout $adbExe 'kill-server' 4000
         Set-CheckStatus 'AndroidAdb' 'Ran'
 
         # Now enforce ADB Lockdown before proceeding
@@ -1669,6 +1886,9 @@ try {
     if ($testSignSource) {
         Add-Finding 'TestSigning' "Windows is in kernel TEST-SIGNING mode ($testSignSource) - verify reason" 0 -Level 'INFO'
     }
+    if ($sso -match '(?i)\bDISABLE_INTEGRITY_CHECKS\b') {
+        Add-Finding 'TestSigning' 'Driver Signature Enforcement is OFF (DISABLE_INTEGRITY_CHECKS) - unsigned kernel drivers allowed!' 60 -Level 'CRITICAL'
+    }
     Set-CheckStatus 'TestSigning' 'Ran'
 } catch { Set-CheckStatus 'TestSigning' 'Failed' }
 
@@ -1692,6 +1912,13 @@ try {
     try {
         $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name 'VulnerableDriverBlocklistEnable' -ErrorAction Stop).VulnerableDriverBlocklistEnable
         Add-Finding 'KernelDriver' "VulnerableDriverBlocklistEnable = $vdb (INFO only)" 0 -Level 'INFO'
+    } catch { }
+    try {
+        $fpga = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "DeviceID LIKE 'PCI\\VEN_10EE%'" -ErrorAction SilentlyContinue)
+        if ($fpga.Count -gt 0) {
+            $fpgaItems = @($fpga | ForEach-Object { "$($_.Name) [$($_.DeviceID)]" })
+            Add-Finding 'KernelDriver' "Xilinx FPGA PCIe device detected (possible DMA hardware cheat card): $($fpga.Count)" 75 $fpgaItems -Level 'CRITICAL'
+        }
     } catch { }
     Set-CheckStatus 'KernelDriver' 'Ran'
 } catch { Set-CheckStatus 'KernelDriver' 'Failed' }
@@ -1913,6 +2140,34 @@ try {
     Set-CheckStatus 'NetworkVpn' 'Ran'
 } catch { Set-CheckStatus 'NetworkVpn' 'Failed' }
 
+$preImGui = @()
+try {
+    $preImGui = @(Get-ImGuiSuspects)
+    foreach ($s in $preImGui) {
+        $pts = if ($s.Unsigned) { 60 } else { 25 }
+        $lvl = if ($s.Unsigned) { 'CRITICAL' } else { 'WARNING' }
+        Add-Finding 'ImGui' $s.Detail $pts -Level $lvl
+    }
+    Set-CheckStatus 'ImGui' 'Ran'
+} catch { Set-CheckStatus 'ImGui' 'Failed' }
+
+$preMobileLink = @()
+try {
+    $preMobileLink = @(Get-MobileLinkSuspects)
+    if ($preMobileLink.Count -gt 0) {
+        Add-Finding 'MobileLink' "USB/LAN mobile-ADB link detected: $($preMobileLink.Count)" 40 $preMobileLink -Level 'WARNING'
+    }
+    Set-CheckStatus 'MobileLink' 'Ran'
+} catch { Set-CheckStatus 'MobileLink' 'Failed' }
+
+$preSelfInt = @()
+try {
+    $preSelfInt = @(Get-SelfIntegritySuspects)
+    foreach ($s in $preSelfInt) { Add-Finding 'SelfIntegrity' $s.Detail 75 -Level 'CRITICAL' }
+    Set-CheckStatus 'SelfIntegrity' 'Ran'
+} catch { Set-CheckStatus 'SelfIntegrity' 'Failed' }
+
+
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
 # ---------------------------------------------------------------
@@ -1954,6 +2209,9 @@ $checks = [ordered]@{
     InputAutomation   = 'Python / Node input-automation scripts'
     HidDevices        = 'Microcontroller HID devices (Arduino/Teensy/etc.)'
     NetworkVpn        = 'Active VPN / TAP / WireGuard adapters'
+    ImGui             = 'ImGui cheat-menu windows'
+    MobileLink        = 'USB Android ADB phone / LAN remote ADB links'
+    SelfIntegrity     = 'Scanner & Emulator anti-tamper / debugger check'
 }
 
 function Write-ChecksRanTable {
@@ -2113,6 +2371,29 @@ function Invoke-WatchdogScan {
         $stub = [pscustomobject]@{ Name = 'ADB'; ProcId = 0; Path = $null; Detail = $adbHit }
         Invoke-CheatAlert $stub 'ADB process or port became active mid-match' 'ActiveADB'
     }
+
+    # 9. New ImGui windows mid-match
+    foreach ($s in @(Get-ImGuiSuspects)) {
+        if ($alerted.ContainsKey($s.Key)) { continue }
+        $alerted[$s.Key] = $true
+        Invoke-CheatAlert $s 'ImGui window (cheat menu framework) detected mid-match' 'ImGui'
+    }
+
+    # 10. Self-integrity / Debugger attached to scanner or emulator mid-match
+    foreach ($s in @(Get-SelfIntegritySuspects)) {
+        if ($alerted.ContainsKey($s.Key)) { continue }
+        $alerted[$s.Key] = $true
+        Invoke-CheatAlert $s 'Anti-tamper / Debugger activity detected mid-match' 'SelfIntegrity'
+    }
+
+    # 11. USB ADB phone or LAN remote ADB connection mid-match
+    foreach ($mHit in @(Get-MobileLinkSuspects)) {
+        $key = "mob:$mHit"
+        if ($alerted.ContainsKey($key)) { continue }
+        $alerted[$key] = $true
+        $stub = [pscustomobject]@{ Name = 'MobileLink'; ProcId = 0; Path = $null; Detail = $mHit }
+        Invoke-CheatAlert $stub 'USB ADB phone or LAN remote ADB link detected mid-match' 'MobileLink'
+    }
 }
 
 function Clear-StatusLine {
@@ -2233,6 +2514,8 @@ $alerted = @{}
 foreach ($s in ($preHandles + $preOverlays + $preDll + $preDrivers + $preCapHide)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
 foreach ($adbHit in $preAdb) { if ($adbHit) { $alerted["adb:$adbHit"] = $true } }
+foreach ($s in ($preImGui + $preSelfInt)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
+foreach ($mHit in $preMobileLink) { if ($mHit) { $alerted["mob:$mHit"] = $true } }
 
 $initEmus           = @(Get-RunningEmulators)
 $script:EmuPids     = @($initEmus | ForEach-Object { $_.Id })
@@ -2246,6 +2529,9 @@ if ($script:EmuEverSeen) {
 
 $script:MatchStartTime = Get-Date
 $script:LastTick       = Get-Date
+$script:MonoClock      = [Diagnostics.Stopwatch]::StartNew()
+$script:LastMonoMs     = 0
+$script:LastWallUtc    = [DateTime]::UtcNow
 Add-Timeline 'INFO' 'Session' "Match watchdog STARTED automatically (session #$sessionCode, scan every ${WatchdogSeconds}s)"
 
 $preLevel         = if ($hasCritical -or $score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
@@ -2332,7 +2618,17 @@ try {
                 'Possible process suspension or tampering (or the PC went to sleep).'
             )
         }
-        $script:LastTick = $nowTick
+        $monoMs = $script:MonoClock.ElapsedMilliseconds
+        $wallUtc = [DateTime]::UtcNow
+        $clockDrift = ($wallUtc - $script:LastWallUtc).TotalSeconds - (($monoMs - $script:LastMonoMs) / 1000.0)
+        if ([Math]::Abs($clockDrift) -gt 30 -and $gap -le $StallThresholdSec) {
+            Add-Timeline 'WARNING' 'Integrity' ("System clock changed mid-match by {0:N0} seconds (possible timestamp tampering)" -f $clockDrift)
+            Clear-StatusLine
+            Write-Badge 'WARNING' ("System clock changed mid-match by {0:N0}s at $(Get-Now)" -f $clockDrift)
+        }
+        $script:LastMonoMs  = $monoMs
+        $script:LastWallUtc = $wallUtc
+        $script:LastTick    = $nowTick
 
         while ([Console]::KeyAvailable) {
             if ([Console]::ReadKey($true).Key -eq 'Q') { $endedNormally = $true }
