@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.2 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
+ UN_AntiCheat.ps1  (v4.3 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -78,7 +78,7 @@ $DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spo
 $TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*|dnplayer|LdVBoxHeadless|LdVBoxSVC|MEmu.*|VBoxSVC)$'
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam|MedalEncoder|ProcessLasso|ProcessGovernor)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
-$TrustedSignerRegex   = '(?i)(Microsoft|BlueStack|MICRO-STAR|\bMSI\b|XuanZhi|LDPlayer|Microvirt|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b|Bitsum LLC|Bitsum Technologies|\bBitsum\b|Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b|Discord|OBS Project|Hugh Bailey|Valve)'
+$TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft|BlueStack|MICRO-STAR|MSI|XuanZhi|LDPlayer|Microvirt|NVIDIA|Advanced Micro Devices|AMD|Intel|Bitsum|Medal|Discord|OBS Project|Hugh Bailey|Valve)'
 
 # ---------------------------------------------------------------
 # ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
@@ -92,7 +92,7 @@ $AllowedApps = @(
     @{ Name='MSI App Player'; Signer='(BlueStack|MICRO-STAR|\bMSI\b)'; PathRegex='^C:\\Program Files\\(BlueStacks_msi|MSI App Player)' },
     @{ Name='LDPlayer';       Signer='(XuanZhi|LDPlayer)';   PathRegex='LDPlayer' },
     @{ Name='MEmu';           Signer='Microvirt';            PathRegex='Microvirt' },
-    @{ Name='Spotify';        Signer='Spotify AB';           PathRegex='(\\AppData\\Roaming\\Spotify\\|\\WindowsApps\\SpotifyAB)' },
+    @{ Name='Spotify';        Signer='(Spotify AB|Microsoft|Windows Store|9E3C2D6E)'; PathRegex='(\\AppData\\Roaming\\Spotify\\|\\WindowsApps\\SpotifyAB)' },
     @{ Name='Medal';          Signer='(Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b)'; PathRegex='\\AppData\\Local\\Medal\\' },
     @{ Name='Process Lasso';  Signer='Bitsum';               PathRegex='^C:\\Program Files\\Process Lasso\\' },
     @{ Name='OBS Studio';     Signer='(OBS Project|Hugh Bailey)'; PathRegex='obs-studio' },
@@ -190,7 +190,7 @@ Write-Host ''
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host (' ' * 80) -BackgroundColor DarkRed
 Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host ('                     UN_ANTICHEAT v4.2  |  OFFICIAL PC CHECK'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('                     UN_ANTICHEAT v4.3  |  OFFICIAL PC CHECK'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
 Write-Host (' ' * 80) -BackgroundColor DarkRed
 Write-Host ('  [ 100% OFFLINE  |  READ-ONLY  |  SCREEN-SHARE VERIFICATION ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
 Write-Host ('=' * 80) -ForegroundColor Red
@@ -524,7 +524,7 @@ function Show-BrandBanner {
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host (' ' * 80) -BackgroundColor DarkRed
     Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host ('                     UN_ANTICHEAT v4.2  |  LIVE TOURNAMENT AUDIT'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+    Write-Host ('                     UN_ANTICHEAT v4.3  |  LIVE TOURNAMENT AUDIT'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
     Write-Host ('=' * 80) -ForegroundColor Red
 }
 
@@ -612,7 +612,8 @@ function Get-KernelDriverSuspects {
                 if ($vi -and $vi.OriginalFilename) { $origName = $vi.OriginalFilename }
             } catch { }
         }
-        if ($fileName -match '(?i)^(kprocesshacker|PROCEXP\d*)\.sys$') { continue }
+        # Only ignore kprocesshacker/PROCEXP if validly signed AND in System32\drivers or Program Files
+        if ($fileName -match '(?i)^(kprocesshacker|PROCEXP\d*)\.sys$' -and $path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\' -and (Test-Path -LiteralPath $path) -and (Get-DllSignature $path).Valid) { continue }
         $reason = $null
         $level  = 'CRITICAL'
         $inSys  = ($path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\')
@@ -657,7 +658,8 @@ function Test-TrustedHandleOwner($Proc, [string]$Path) {
     # Require valid Authenticode signature from an approved signer (blocks renamed unsigned cheats)
     $sig = Get-DllSignature $Path
     if ($sig.Valid -and ($sig.Signer -match $TrustedSignerRegex)) { return $true }
-    # Allow genuinely signed Windows system files inside C:\Windows    if ($sig.Valid -and ($Path -match '(?i)^[A-Z]:\\Windows\\')) { return $true }
+    # Allow genuinely signed Windows system files inside C:\Windows\
+    if ($sig.Valid -and ($Path -match '(?i)^[A-Z]:\\Windows\\')) { return $true }
     return $false
 }
 
@@ -787,7 +789,9 @@ function Test-AppAllowed([string]$ProcName, [string]$Path) {
     }
     $sig = Get-DllSignature $Path
     if (-not $sig.Valid) { return $false }
-    # Always allow Microsoft-signed Windows system processes inside C:\Windows    if ($sig.Signer -match '(?i)Microsoft' -and $Path -match '(?i)^[A-Z]:\\Windows\\') { return $true }
+    # Always allow Microsoft-signed Windows system processes inside C:\Windows\, Edge, Defender, and Store apps
+    if ($sig.Signer -match '(?i)Microsoft' -and $Path -match '(?i)^[A-Z]:\\(Windows|ProgramData\\Microsoft\\Windows Defender|Program Files( \(x86\))?\\Microsoft)\\') { return $true }
+    if ($sig.Valid -and $Path -match '(?i)^[A-Z]:\\Program Files\\WindowsApps\\') { return $true }
     # Always allow this PowerShell host itself
     if ($ProcName -match '(?i)^(powershell|pwsh)$') { return $true }
     foreach ($app in $AllowedApps) {
@@ -842,7 +846,11 @@ function Get-BlueStacksConfigHashes {
     foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
         $f = Join-Path $d 'bluestacks.conf'
         if (Test-Path -LiteralPath $f) {
-            try { $map[$f] = (Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+            try {
+                # Track only root/adb security keys so normal FPS/window saves don't false-alarm
+                $keys = @(Get-Content -LiteralPath $f -ErrorAction Stop | Where-Object { $_ -match '^bst\.[^=]*(root|adb)[^=]*=' } | Sort-Object)
+                $map[$f] = ($keys -join "`n")
+            } catch { }
         }
     }
     return $map
@@ -1543,7 +1551,7 @@ function Invoke-PostMatchRecheck {
         $postBsHashes = Get-BlueStacksConfigHashes
         foreach ($f in $script:PreBsHashes.Keys) {
             if ($postBsHashes.ContainsKey($f) -and $postBsHashes[$f] -ne $script:PreBsHashes[$f]) {
-                Add-Timeline 'CRITICAL' 'ConfigIntegrity' "bluestacks.conf CHANGED during the match! ($f)"
+                Add-Timeline 'CRITICAL' 'ConfigIntegrity' "bluestacks.conf root/adb setting CHANGED during the match! ($f)"
             }
         }
     } catch { }
@@ -1649,7 +1657,11 @@ Write-Host ('#' * 80) -ForegroundColor Green
 Write-Host ''
 Write-Host '        ===============================================================' -ForegroundColor Green
 Write-Host '        |                                                             |' -ForegroundColor Green
-Write-Host '        |          NOW YOU CAN START PLAYING THE GAME!                |' -ForegroundColor White -BackgroundColor DarkGreen
+if ($status -eq 'FAIL') {
+    Write-Host '        |     DO NOT START - ADMIN MUST REVIEW FLAGGED ITEMS!           |' -ForegroundColor White -BackgroundColor Red
+} else {
+    Write-Host '        |          NOW YOU CAN START PLAYING THE GAME!                |' -ForegroundColor White -BackgroundColor DarkGreen
+}
 Write-Host '        |                                                             |' -ForegroundColor Green
 Write-Host '        ===============================================================' -ForegroundColor Green
 Write-Host ''
@@ -1675,13 +1687,15 @@ try {
 # FileSystemWatcher for new .exe/.dll/.sys/.bat/.ps1/.apk during match
 $script:FileWatchers = @()
 try {
-    $watchPaths = @($env:TEMP, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), $env:APPDATA, $env:LOCALAPPDATA) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+    $watchPaths = @($env:TEMP, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
     foreach ($wp in $watchPaths) {
         $fsw = New-Object System.IO.FileSystemWatcher
         $fsw.Path = $wp
-        $fsw.IncludeSubdirectories = $false
+        $fsw.IncludeSubdirectories = $true
         $fsw.EnableRaisingEvents = $true
-        Register-ObjectEvent -InputObject $fsw -EventName Created -SourceIdentifier ("UN_FSW_" + ($script:FileWatchers.Count)) | Out-Null
+        $idx = $script:FileWatchers.Count
+        Register-ObjectEvent -InputObject $fsw -EventName Created -SourceIdentifier ("UN_FSW_C_$idx") | Out-Null
+        Register-ObjectEvent -InputObject $fsw -EventName Renamed -SourceIdentifier ("UN_FSW_R_$idx") | Out-Null
         $script:FileWatchers += $fsw
     }
     Set-CheckStatus 'NewFiles' 'Ran'
@@ -1735,7 +1749,11 @@ try {
                     } elseif ($script:AllowlistMode -and $ppid -ne $PID) {
                         $gp = Get-Process -Id $ppid -ErrorAction SilentlyContinue
                         $gPath = $null; try { $gPath = $gp.Path } catch { }
-                        if ($gPath -and (-not (Test-AppAllowed $base $gPath))) {
+                        if (-not $gp) {
+                            Add-Timeline 'WARNING' 'ProcessTrace' "Short-lived process exited before inspection: $pn (PID $ppid)"
+                            Write-Host ''
+                            Write-Badge 'WARNING' "Short-lived process ran & exited mid-match: $pn (PID $ppid)"
+                        } elseif (-not (Test-AppAllowed $base $gPath)) {
                             Add-Timeline 'WARNING' 'Allowlist' "Non-allowed process launched mid-match: $pn (PID $ppid) $(Hide-User $gPath)"
                             Write-Host ''
                             Write-Badge 'WARNING' "Non-allowed process launched mid-match: $pn (PID $ppid)"
@@ -1746,17 +1764,20 @@ try {
             }
         }
 
-        # Process real-time FileSystemWatcher events
+        # Process real-time FileSystemWatcher events (Created + Renamed)
         for ($wi = 0; $wi -lt $script:FileWatchers.Count; $wi++) {
-            foreach ($fe in @(Get-Event -SourceIdentifier ("UN_FSW_$wi") -ErrorAction SilentlyContinue)) {
-                try {
-                    $fp = [string]$fe.SourceEventArgs.FullPath
-                    $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
-                    if ($WatchFileExts -contains $ext) {
-                        Add-Timeline 'WARNING' 'NewFiles' "New file created mid-match: $(Hide-User $fp)"
-                    }
-                } catch { }
-                Remove-Event -EventIdentifier $fe.EventIdentifier -ErrorAction SilentlyContinue
+            foreach ($sid in @("UN_FSW_C_$wi", "UN_FSW_R_$wi")) {
+                $verb = if ($sid -like '*_R_*') { 'renamed' } else { 'created' }
+                foreach ($fe in @(Get-Event -SourceIdentifier $sid -ErrorAction SilentlyContinue)) {
+                    try {
+                        $fp = [string]$fe.SourceEventArgs.FullPath
+                        $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
+                        if ($WatchFileExts -contains $ext) {
+                            Add-Timeline 'WARNING' 'NewFiles' "File $verb mid-match: $(Hide-User $fp)"
+                        }
+                    } catch { }
+                    Remove-Event -EventIdentifier $fe.EventIdentifier -ErrorAction SilentlyContinue
+                }
             }
         }
 
@@ -1773,7 +1794,8 @@ try {
 } finally {
     try { Unregister-Event -SourceIdentifier 'UN_ProcStart' -ErrorAction SilentlyContinue } catch { }
     for ($wi = 0; $wi -lt $script:FileWatchers.Count; $wi++) {
-        try { Unregister-Event -SourceIdentifier ("UN_FSW_$wi") -ErrorAction SilentlyContinue } catch { }
+        try { Unregister-Event -SourceIdentifier ("UN_FSW_C_$wi") -ErrorAction SilentlyContinue } catch { }
+        try { Unregister-Event -SourceIdentifier ("UN_FSW_R_$wi") -ErrorAction SilentlyContinue } catch { }
         try { $script:FileWatchers[$wi].Dispose() } catch { }
     }
     $script:MatchEndTime = Get-Date
