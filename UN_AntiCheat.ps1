@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.6 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
+ UN_AntiCheat.ps1  (v4.7 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -42,7 +42,7 @@ $ScanTolerance       = 0.80   # Completed scans must be >= 80% of expected scans
 $StallThresholdSec   = 30     # Gap longer than this = frozen/suspended
 
 # Unsigned files under these path prefixes are tolerated by overlay / handle checks
-$UnsignedAllowList = @() # Path-prefix trust removed in v4.6 (signature-based trust only)
+$UnsignedAllowList = @() # Path-prefix trust removed in v4.7 (signature-based trust only)
 # Exact known unsigned CEF browser DLLs inside BlueStacks 4 (CefData only)
 $KnownUnsignedCefRegex = '(?i)^C:\\ProgramData\\BlueStacks\\CefData\\(libcef|chrome_elf)\.dll$'
 
@@ -65,7 +65,7 @@ $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|
 
 # Processes allowed to hold memory handles to Emulator processes
 # Path-less fallback restricted ONLY to protected Windows kernel/system processes
-$TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|MsMpEng|vmmem.*)$'
+$TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|svchost|MsMpEng|MpDefenderCoreService|DefenderSessionHelper|NisSrv|vmmem.*)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
 $TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Bitsum LLC|Bitsum Technologies|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$)'
 
@@ -79,6 +79,7 @@ $AllowedApps = @(
     @{ Name='Chrome';         Signer='Google LLC';           PathRegex='^C:\\Program Files( \(x86\))?\\Google\\Chrome\\' },
     @{ Name='BlueStacks';     Signer='BlueStack';            PathRegex='^C:\\Program Files\\BlueStacks' },
     @{ Name='MSI App Player'; Signer='(BlueStack|MICRO-STAR|\bMSI\b)'; PathRegex='^C:\\Program Files\\(BlueStacks_msi|MSI App Player)' },
+    @{ Name='MSI Center';     Signer='MICRO-STAR INTERNATIONAL'; PathRegex='^C:\\Program Files( \(x86\))?\\MSI\\' },
     @{ Name='LDPlayer';       Signer='(XuanZhi|LDPlayer)';   PathRegex='LDPlayer' },
     @{ Name='MEmu';           Signer='Microvirt';            PathRegex='Microvirt' },
     @{ Name='Spotify';        Signer='Spotify AB';           PathRegex='\\AppData\\Roaming\\Spotify\\' },
@@ -176,60 +177,58 @@ $script:ScriptStartTime = Get-Date
 # Smooth startup intro animation (pure PowerShell, works on PS 5.1 & Windows Terminal)
 function Show-IntroAnimation {
     $bar = '=' * 80
-    $pad = ' ' * 80
-    $l1  = '                                W E L C O M E   T O'.PadRight(80)
-    $l2  = '            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)
-    $l3  = '                   OFFICIAL TOURNAMENT PC CHECK  |  v4.6'.PadRight(80)
+    $a1  = ' _   _ _   _ _  ___   _  _____        ___   _   _____ _    __  __ ___ _  __   __'
+    $a2  = '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ _| | \ \ / /'
+    $a3  = '| | | |  \| | ' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / '
+    $a4  = '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  '
+    $a5  = ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  '
+    $sub = '            [   W E L C O M E   T O   U N K N O W N   A N T I - C H E A T   ]   '
 
-    # Fade-in sweep (DarkRed -> Red -> crisp White on DarkRed)
+    # Hacker-style red-to-white fade-in
     $frames = @(
-        @{ Border = 'DarkGray'; Bg = 'Black';   Fg = 'DarkRed'; Delay = 130 },
-        @{ Border = 'DarkRed';  Bg = 'Black';   Fg = 'Red';     Delay = 150 },
-        @{ Border = 'Red';      Bg = 'DarkRed'; Fg = 'Gray';    Delay = 170 },
-        @{ Border = 'Red';      Bg = 'DarkRed'; Fg = 'White';   Delay = 520 }
+        @{ Border = 'DarkGray'; Art = 'DarkRed';  Delay = 120 },
+        @{ Border = 'DarkRed';  Art = 'Red';      Delay = 140 },
+        @{ Border = 'Red';      Art = 'White';    Delay = 480 }
     )
     foreach ($fr in $frames) {
         Clear-Host
-        Write-Host "`n`n`n"
+        Write-Host "`n`n"
         Write-Host $bar -ForegroundColor $fr.Border
-        Write-Host $pad -BackgroundColor $fr.Bg
-        Write-Host $l1  -ForegroundColor $fr.Fg -BackgroundColor $fr.Bg
-        Write-Host $pad -BackgroundColor $fr.Bg
-        Write-Host $l2  -ForegroundColor $fr.Fg -BackgroundColor $fr.Bg
-        Write-Host $l3  -ForegroundColor $fr.Fg -BackgroundColor $fr.Bg
-        Write-Host $pad -BackgroundColor $fr.Bg
+        Write-Host $a1  -ForegroundColor $fr.Art
+        Write-Host $a2  -ForegroundColor $fr.Art
+        Write-Host $a3  -ForegroundColor $fr.Art
+        Write-Host $a4  -ForegroundColor $fr.Art
+        Write-Host $a5  -ForegroundColor $fr.Art
+        Write-Host ''
+        Write-Host $sub -ForegroundColor $fr.Border
         Write-Host $bar -ForegroundColor $fr.Border
         Start-Sleep -Milliseconds $fr.Delay
     }
 
-    # Quick loading bar sweep
+    # Loading sweep
     Write-Host ''
     Write-Host '                        [' -NoNewline -ForegroundColor Red
     for ($i = 1; $i -le 26; $i++) {
-        Write-Host '>' -NoNewline -ForegroundColor White
-        Start-Sleep -Milliseconds 18
+        Write-Host '#' -NoNewline -ForegroundColor White
+        Start-Sleep -Milliseconds 16
     }
     Write-Host ']  READY' -ForegroundColor Green
-    Start-Sleep -Milliseconds 260
+    Start-Sleep -Milliseconds 220
 
     # Smooth fade-out
-    $fadeOut = @(
-        @{ Border = 'Red';      Bg = 'DarkRed'; Fg = 'Gray';    Delay = 110 },
-        @{ Border = 'DarkRed';  Bg = 'Black';   Fg = 'DarkRed'; Delay = 110 },
-        @{ Border = 'DarkGray'; Bg = 'Black';   Fg = 'Black';   Delay = 90 }
-    )
-    foreach ($fo in $fadeOut) {
+    foreach ($fo in @(@{ B='Red'; A='Gray'; D=100 }, @{ B='DarkRed'; A='DarkRed'; D=100 }, @{ B='DarkGray'; A='Black'; D=80 })) {
         Clear-Host
-        Write-Host "`n`n`n"
-        Write-Host $bar -ForegroundColor $fo.Border
-        Write-Host $pad -BackgroundColor $fo.Bg
-        Write-Host $l1  -ForegroundColor $fo.Fg -BackgroundColor $fo.Bg
-        Write-Host $pad -BackgroundColor $fo.Bg
-        Write-Host $l2  -ForegroundColor $fo.Fg -BackgroundColor $fo.Bg
-        Write-Host $l3  -ForegroundColor $fo.Fg -BackgroundColor $fo.Bg
-        Write-Host $pad -BackgroundColor $fo.Bg
-        Write-Host $bar -ForegroundColor $fo.Border
-        Start-Sleep -Milliseconds $fo.Delay
+        Write-Host "`n`n"
+        Write-Host $bar -ForegroundColor $fo.B
+        Write-Host $a1  -ForegroundColor $fo.A
+        Write-Host $a2  -ForegroundColor $fo.A
+        Write-Host $a3  -ForegroundColor $fo.A
+        Write-Host $a4  -ForegroundColor $fo.A
+        Write-Host $a5  -ForegroundColor $fo.A
+        Write-Host ''
+        Write-Host $sub -ForegroundColor $fo.B
+        Write-Host $bar -ForegroundColor $fo.B
+        Start-Sleep -Milliseconds $fo.D
     }
 }
 
@@ -237,9 +236,12 @@ try { Show-IntroAnimation } catch { }
 
 Clear-Host
 Write-Host ('=' * 80) -ForegroundColor Red
-Write-Host (' ' * 80) -BackgroundColor DarkRed
-Write-Host ('            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.6 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+Write-Host ' _   _ _   _ _  ___   _  _____        ___   _   _____ _    __  __ ___ _  __   __' -ForegroundColor White
+Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ _| | \ \ / /' -ForegroundColor White
+Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
+Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
+Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
+Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.7  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -572,9 +574,12 @@ function Write-TimelineLine($e) {
 
 function Show-BrandBanner {
     Write-Host ('=' * 80) -ForegroundColor Red
-    Write-Host (' ' * 80) -BackgroundColor DarkRed
-    Write-Host ('            U N K N O W N   F A M I L Y   A N T I - C H E A T'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host ('            [ 100% OFFLINE  |  READ-ONLY  |  v4.6 LIVE AUDIT ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+    Write-Host ' _   _ _   _ _  ___   _  _____        ___   _   _____ _    __  __ ___ _  __   __' -ForegroundColor White
+    Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ _| | \ \ / /' -ForegroundColor White
+    Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
+    Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
+    Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
+    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.7  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -799,6 +804,43 @@ function Get-DisplayInfo {
     return [pscustomobject]@{ Physical = $physCount; Desktops = $deskCount }
 }
 
+function Show-RadioMenu([string]$Title, [array]$Options) {
+    $selected = 0
+    Write-Host ''
+    Write-Host ("  $Title") -ForegroundColor White
+    Write-Host ('  ' + ('-' * 76)) -ForegroundColor DarkRed
+    try {
+        $startTop = [Console]::CursorTop
+        $oldVis = $true; try { $oldVis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch { }
+        while ($true) {
+            try { [Console]::SetCursorPosition(0, $startTop) } catch { }
+            for ($i = 0; $i -lt $Options.Count; $i++) {
+                $opt = $Options[$i]
+                $col = if ($opt.Color) { $opt.Color } else { 'Green' }
+                if ($i -eq $selected) {
+                    $line = "   > (o)  {0,-24} - {1}" -f $opt.Label, $opt.Desc
+                    Write-Host ($line.PadRight(79)) -ForegroundColor Black -BackgroundColor $col
+                } else {
+                    $line = "     ( )  {0,-24} - {1}" -f $opt.Label, $opt.Desc
+                    Write-Host ($line.PadRight(79)) -ForegroundColor Gray
+                }
+            }
+            $key = [Console]::ReadKey($true)
+            if     ($key.Key -in @('UpArrow', 'W'))   { $selected = ($selected - 1 + $Options.Count) % $Options.Count }
+            elseif ($key.Key -in @('DownArrow', 'S')) { $selected = ($selected + 1) % $Options.Count }
+            elseif ($key.Key -eq 'Enter')             { break }
+        }
+        try { [Console]::CursorVisible = $oldVis } catch { }
+    } catch {
+        for ($i = 0; $i -lt $Options.Count; $i++) {
+            Write-Host ("  [{0}] {1} - {2}" -f ($i + 1), $Options[$i].Label, $Options[$i].Desc) -ForegroundColor Gray
+        }
+        $raw = Read-Host "  Enter number (1-$($Options.Count))"
+        $idx = 0; if ([int]::TryParse($raw, [ref]$idx) -and $idx -ge 1 -and $idx -le $Options.Count) { $selected = $idx - 1 }
+    }
+    return $selected
+}
+
 function Wait-SingleDesktop {
     $script:MonitorCheckSkipped = $false
     while ($true) {
@@ -808,37 +850,33 @@ function Wait-SingleDesktop {
             return
         }
         Write-Host ""
-        Write-Host "  [!] $($d.Desktops) EXTENDED DISPLAYS DETECTED!" -ForegroundColor Black -BackgroundColor Yellow
+        Write-Host ("  [!] {0} EXTENDED DISPLAYS DETECTED!" -f $d.Desktops).PadRight(80) -ForegroundColor Black -BackgroundColor Yellow
         Write-Host "  You MUST switch to ONE monitor or DUPLICATE (Mirror) mode before playing." -ForegroundColor Yellow
-        Write-Host "  (Press Win + P -> Duplicate / PC screen only)" -ForegroundColor Cyan
-        $null = Read-Host "  Press ENTER after fixing displays to recheck"
+        $pick = Show-RadioMenu 'DISPLAY SETUP  (UP/DOWN arrows + ENTER)' @(
+            @{ Label = 'RECHECK DISPLAYS';    Desc = 'I switched to 1 monitor / Duplicate mode'; Color = 'Green' },
+            @{ Label = 'SWITCH TO DUPLICATE'; Desc = 'Run Windows DisplaySwitch /clone';         Color = 'Cyan' }
+        )
+        if ($pick -eq 1) {
+            try { Start-Process "$env:SystemRoot\System32\DisplaySwitch.exe" -ArgumentList '/clone' -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 } catch { }
+        }
     }
 }
 
 function Select-ScanMode {
     Write-Host ''
-    Write-Host ('=' * 80) -ForegroundColor Cyan
-    Write-Host '  SELECT SCAN MODE' -ForegroundColor White
-    Write-Host ('=' * 80) -ForegroundColor Cyan
-    Write-Host '  [1] SOFT  - Normal mode (Allowlist OFF, fast start, zero background noise)' -ForegroundColor Green
-    Write-Host '  [2] HARD  - Strict Allowlist mode (only approved signed apps allowed)' -ForegroundColor Yellow
+    Write-Host ('=' * 80) -ForegroundColor Red
+    Write-Host '  SELECT SCAN MODE  (Use UP/DOWN arrows, press ENTER to confirm)' -ForegroundColor White
+    Write-Host ('=' * 80) -ForegroundColor DarkRed
+    $idx = Show-RadioMenu 'CHOOSE MODE:' @(
+        @{ Label = 'SOFT MODE'; Desc = 'Normal tournament check (fast start, low noise)'; Color = 'Green' },
+        @{ Label = 'HARD MODE'; Desc = 'Strict Allowlist (only approved signed apps)';  Color = 'Yellow' }
+    )
+    $script:AllowlistMode = ($idx -eq 1)
+    $script:ModeLabel     = if ($script:AllowlistMode) { 'HARD (ALLOWLIST)' } else { 'SOFT (NORMAL)' }
+    $col = if ($script:AllowlistMode) { 'Yellow' } else { 'Green' }
     Write-Host ''
-    while ($true) {
-        $choice = Read-Host '  Type SOFT or HARD (or 1 / 2) and press ENTER'
-        if ($choice -match '^(?i)(2|h|hard)$') {
-            $script:AllowlistMode = $true
-            $script:ModeLabel     = 'HARD (ALLOWLIST)'
-            Write-Host '[MODE] HARD - Strict Allowlist Mode ENABLED.' -ForegroundColor Yellow
-            return
-        }
-        if ($choice -match '^(?i)(1|s|soft)$') {
-            $script:AllowlistMode = $false
-            $script:ModeLabel     = 'SOFT (NORMAL)'
-            Write-Host '[MODE] SOFT - Normal Mode selected.' -ForegroundColor Green
-            return
-        }
-        Write-Host '  Invalid choice. Please type SOFT (1) or HARD (2).' -ForegroundColor Red
-    }
+    Write-Host ("  [MODE SELECTED] {0}" -f $script:ModeLabel) -ForegroundColor $col
+    Write-Host ''
 }
 
 function Test-AppAllowed([string]$ProcName, [string]$Path) {
@@ -875,6 +913,14 @@ function Get-DisallowedProcesses {
     return $bad
 }
 
+function Format-Publisher([string]$Signer) {
+    if (-not $Signer) { return 'Unknown' }
+    if ($Signer -match '(?i)CN="([^"]+)"') { return $Matches[1].Trim() }
+    if ($Signer -match '(?i)CN=([^,]+)')   { return $Matches[1].Trim() }
+    if ($Signer.Length -gt 28)             { return ($Signer.Substring(0, 25) + '...') }
+    return $Signer
+}
+
 function Wait-AllowlistClean {
     if (-not $script:AllowlistMode) { return }
     while ($true) {
@@ -885,15 +931,75 @@ function Wait-AllowlistClean {
             return
         }
         Write-Host ''
-        Write-Host "  [!] $($bad.Count) non-allowed process(es) running:" -ForegroundColor Yellow
-        foreach ($b in ($bad | Select-Object -First 25)) {
-            Write-Host ("    - {0} (PID {1}) | {2} | {3}" -f $b.Name, $b.PID, $b.Sig, (Hide-User $b.Path)) -ForegroundColor Yellow
-        }
-        if ($bad.Count -gt 25) { Write-Host "    ... and $($bad.Count - 25) more." -ForegroundColor DarkGray }
+        Write-Host ("  [!] {0} non-allowed process(es) running:" -f $bad.Count) -ForegroundColor White -BackgroundColor DarkRed
         Write-Host ''
-        $ans = Read-Host '  Close these apps and press ENTER to recheck (or type C if Admin approved)'
-        if ($ans -match '^(?i)c$') {
-            Add-Finding 'Allowlist' "Admin continued with $($bad.Count) non-allowed process(es) active" 25 @($bad | ForEach-Object { "$($_.Name) (PID $($_.PID)) | $($_.Sig)" }) -Level 'WARNING'
+        Write-Host ("  {0,-24} | {1,-9} | {2,-26} | {3}" -f 'APP / PROCESS', 'STATUS', 'PUBLISHER', 'PID(s)') -ForegroundColor Cyan
+        Write-Host ('  ' + ('-' * 78)) -ForegroundColor DarkGray
+
+        $grouped = $bad | Group-Object Name | Sort-Object Name
+        foreach ($g in $grouped) {
+            $sample = $g.Group[0]
+            $pids   = ($g.Group | ForEach-Object { $_.PID }) -join ','
+            if ($pids.Length -gt 14) { $pids = $pids.Substring(0, 11) + '...' }
+            $appName = $g.Name
+            if ($appName.Length -gt 24) { $appName = $appName.Substring(0, 21) + '...' }
+            if ($sample.Sig -like 'signed:*') {
+                $statusTxt = 'SIGNED'
+                $pubTxt    = Format-Publisher ($sample.Sig -replace '^signed:\s*', '')
+                $col       = 'Yellow'
+            } elseif ($sample.Sig -like 'unsigned*') {
+                $statusTxt = 'UNSIGNED'
+                $pubTxt    = '(NotSigned)'
+                $col       = 'Red'
+            } else {
+                $statusTxt = 'SYSTEM'
+                $pubTxt    = 'No path / Protected'
+                $col       = 'Gray'
+            }
+            if ($pubTxt.Length -gt 26) { $pubTxt = $pubTxt.Substring(0, 23) + '...' }
+            Write-Host ("  {0,-24} | {1,-9} | {2,-26} | {3}" -f $appName, $statusTxt, $pubTxt, $pids) -ForegroundColor $col
+        }
+
+        $action = Show-RadioMenu 'CHOOSE ACTION  (UP/DOWN arrows + ENTER)' @(
+            @{ Label = 'RECHECK';                    Desc = 'I closed the apps, scan again';                    Color = 'Green' },
+            @{ Label = 'FORCE CLOSE USER APPS';      Desc = 'Safely close non-system apps (asks confirm)';      Color = 'Red' },
+            @{ Label = 'CONTINUE (ADMIN APPROVED)';  Desc = 'Proceed and log remaining items as REVIEW';        Color = 'Yellow' }
+        )
+
+        if ($action -eq 1) {
+            $confirm = Show-RadioMenu 'CONFIRM: Force close non-system user apps? (Save your work first)' @(
+                @{ Label = 'NO, GO BACK';        Desc = 'Do not close anything';                            Color = 'Green' },
+                @{ Label = 'YES, CLOSE APPS';    Desc = 'Close user-session apps (skips SYSTEM/Emulators)'; Color = 'Red' }
+            )
+            if ($confirm -eq 1) {
+                $killed = 0
+                foreach ($b in $bad) {
+                    if (-not $b.Path) { continue }
+                    # Never kill Windows, Microsoft-signed OS/Defender/Store apps, terminal hosts, or emulators
+                    if ($b.Path -match '(?i)^[A-Z]:\\(Windows|Program Files\\WindowsApps|ProgramData\\Microsoft\\Windows Defender|Program Files( \(x86\))?\\Microsoft)\\') { continue }
+                    if ($b.Sig -match '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows)"?(,|$)') { continue }
+                    if ($b.Name -match '(?i)^(explorer|dwm|conhost|WindowsTerminal|OpenConsole|powershell|pwsh|csrss|winlogon|lsass|services|smss|svchost|HD-Player|Bluestacks|dnplayer|LdVBoxHeadless|Ld9BoxHeadless|MEmuHeadless|AndroidProcess)$') { continue }
+                    try {
+                        $pr = Get-Process -Id $b.PID -ErrorAction Stop
+                        if ($pr.Id -eq $PID -or $pr.SessionId -eq 0) { continue }
+                        # Try graceful close first, then force-stop if still running
+                        $closed = $false
+                        try {
+                            if ($pr.CloseMainWindow()) {
+                                $closed = $pr.WaitForExit(1000)
+                            }
+                        } catch { }
+                        if (-not $closed -and (-not $pr.HasExited)) {
+                            Stop-Process -Id $b.PID -Force -ErrorAction Stop
+                        }
+                        $killed++
+                    } catch { }
+                }
+                Write-Host "  [OK] Closed $killed user-session process(es). Re-scanning..." -ForegroundColor Green
+                Start-Sleep -Seconds 2
+            }
+        } elseif ($action -eq 2) {
+            Add-Finding 'Allowlist' "Admin continued with $($bad.Count) non-allowed process(es) active" 25 @($grouped | ForEach-Object { "$($_.Name) (x$($_.Count))" }) -Level 'WARNING'
             return
         }
     }
