@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.3 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
+ UN_AntiCheat.ps1  (v4.4 - SOFT/HARD ALLOWLIST & REAL-TIME WATCHDOG)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -78,7 +78,7 @@ $DefenderToolNameRegex   = '(?i)(cheat|hack|chams|aim[-_ ]?bot|inject|bypass|spo
 $TrustedSystemRegex   = '^(csrss|lsass|System|services|wininit|winlogon|smss|MsMpEng|svchost|WerFault|dwm|HD-.*|BlueStacks.*|BstkSVC|vmmem.*|dnplayer|LdVBoxHeadless|LdVBoxSVC|MEmu.*|VBoxSVC)$'
 $TrustedRecorderRegex = '^(Discord|obs64|obs32|NVIDIA.*|nvcontainer|ShareX|bdcam|MedalEncoder|ProcessLasso|ProcessGovernor)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
-$TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft|BlueStack|MICRO-STAR|MSI|XuanZhi|LDPlayer|Microvirt|NVIDIA|Advanced Micro Devices|AMD|Intel|Bitsum|Medal|Discord|OBS Project|Hugh Bailey|Valve)'
+$TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Bitsum LLC|Bitsum Technologies|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$)'
 
 # ---------------------------------------------------------------
 # ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
@@ -92,7 +92,8 @@ $AllowedApps = @(
     @{ Name='MSI App Player'; Signer='(BlueStack|MICRO-STAR|\bMSI\b)'; PathRegex='^C:\\Program Files\\(BlueStacks_msi|MSI App Player)' },
     @{ Name='LDPlayer';       Signer='(XuanZhi|LDPlayer)';   PathRegex='LDPlayer' },
     @{ Name='MEmu';           Signer='Microvirt';            PathRegex='Microvirt' },
-    @{ Name='Spotify';        Signer='(Spotify AB|Microsoft|Windows Store|9E3C2D6E)'; PathRegex='(\\AppData\\Roaming\\Spotify\\|\\WindowsApps\\SpotifyAB)' },
+    @{ Name='Spotify';        Signer='Spotify AB';           PathRegex='\\AppData\\Roaming\\Spotify\\' },
+    @{ Name='Spotify Store';  Signer='(Microsoft|Windows Store|9E3C2D6E)'; PathRegex='^C:\\Program Files\\WindowsApps\\SpotifyAB' },
     @{ Name='Medal';          Signer='(Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b)'; PathRegex='\\AppData\\Local\\Medal\\' },
     @{ Name='Process Lasso';  Signer='Bitsum';               PathRegex='^C:\\Program Files\\Process Lasso\\' },
     @{ Name='OBS Studio';     Signer='(OBS Project|Hugh Bailey)'; PathRegex='obs-studio' },
@@ -190,7 +191,7 @@ Write-Host ''
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host (' ' * 80) -BackgroundColor DarkRed
 Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host ('                     UN_ANTICHEAT v4.3  |  OFFICIAL PC CHECK'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('                     UN_ANTICHEAT v4.4  |  OFFICIAL PC CHECK'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
 Write-Host (' ' * 80) -BackgroundColor DarkRed
 Write-Host ('  [ 100% OFFLINE  |  READ-ONLY  |  SCREEN-SHARE VERIFICATION ]'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
 Write-Host ('=' * 80) -ForegroundColor Red
@@ -524,7 +525,7 @@ function Show-BrandBanner {
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host (' ' * 80) -BackgroundColor DarkRed
     Write-Host ('                          U N K N O W N   F A M I L Y'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host ('                     UN_ANTICHEAT v4.3  |  LIVE TOURNAMENT AUDIT'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
+    Write-Host ('                     UN_ANTICHEAT v4.4  |  LIVE TOURNAMENT AUDIT'.PadRight(80)) -ForegroundColor White -BackgroundColor Red
     Write-Host ('=' * 80) -ForegroundColor Red
 }
 
@@ -613,12 +614,15 @@ function Get-KernelDriverSuspects {
             } catch { }
         }
         # Only ignore kprocesshacker/PROCEXP if validly signed AND in System32\drivers or Program Files
-        if ($fileName -match '(?i)^(kprocesshacker|PROCEXP\d*)\.sys$' -and $path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\' -and (Test-Path -LiteralPath $path) -and (Get-DllSignature $path).Valid) { continue }
+        $isKnownDiag = ($fileName -match '(?i)^(kprocesshacker|PROCEXP\d*)\.sys$')
+        $inSys       = ($path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\')
         $reason = $null
         $level  = 'CRITICAL'
-        $inSys  = ($path -match '(?i)^[A-Z]:\\(Windows\\System32\\drivers|Program Files( \(x86\))?)\\')
         $sig    = if (Test-Path -LiteralPath $path) { Get-DllSignature $path } else { $null }
-        if ($fileName -match $CheatDriverRegex) {
+        if ($isKnownDiag -and $inSys -and $sig -and $sig.Valid) {
+            $reason = "Signed diagnostic/process driver '$fileName' loaded (verify tool is not misused)"
+            $level  = 'INFO'
+        } elseif ($fileName -match $CheatDriverRegex) {
             $reason = "Suspicious cheat/spoofer kernel driver name '$fileName' loaded"
             $level  = 'CRITICAL'
         } elseif ($path -match '(?i)\\(Temp|Downloads|Desktop|AppData)\\') {
@@ -848,7 +852,7 @@ function Get-BlueStacksConfigHashes {
         if (Test-Path -LiteralPath $f) {
             try {
                 # Track only root/adb security keys so normal FPS/window saves don't false-alarm
-                $keys = @(Get-Content -LiteralPath $f -ErrorAction Stop | Where-Object { $_ -match '^bst\.[^=]*(root|adb)[^=]*=' } | Sort-Object)
+                $keys = @(Get-Content -LiteralPath $f -ErrorAction Stop | Where-Object { $_ -match '^bst\.(?:instance\.[^=]+\.)?(?:enable_root_access|enable_adb_access)=' } | Sort-Object)
                 $map[$f] = ($keys -join "`n")
             } catch { }
         }
@@ -1687,7 +1691,7 @@ try {
 # FileSystemWatcher for new .exe/.dll/.sys/.bat/.ps1/.apk during match
 $script:FileWatchers = @()
 try {
-    $watchPaths = @($env:TEMP, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+    $watchPaths = @($env:TEMP, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), $env:APPDATA, $env:LOCALAPPDATA, $env:PUBLIC) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
     foreach ($wp in $watchPaths) {
         $fsw = New-Object System.IO.FileSystemWatcher
         $fsw.Path = $wp
@@ -1750,9 +1754,7 @@ try {
                         $gp = Get-Process -Id $ppid -ErrorAction SilentlyContinue
                         $gPath = $null; try { $gPath = $gp.Path } catch { }
                         if (-not $gp) {
-                            Add-Timeline 'WARNING' 'ProcessTrace' "Short-lived process exited before inspection: $pn (PID $ppid)"
-                            Write-Host ''
-                            Write-Badge 'WARNING' "Short-lived process ran & exited mid-match: $pn (PID $ppid)"
+                            Add-Timeline 'INFO' 'ProcessTrace' "Short-lived process exited before inspection: $pn (PID $ppid)"
                         } elseif (-not (Test-AppAllowed $base $gPath)) {
                             Add-Timeline 'WARNING' 'Allowlist' "Non-allowed process launched mid-match: $pn (PID $ppid) $(Hide-User $gPath)"
                             Write-Host ''
@@ -1772,8 +1774,14 @@ try {
                     try {
                         $fp = [string]$fe.SourceEventArgs.FullPath
                         $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
-                        if ($WatchFileExts -contains $ext) {
-                            Add-Timeline 'WARNING' 'NewFiles' "File $verb mid-match: $(Hide-User $fp)"
+                        if ($WatchFileExts -contains $ext -and $fp -notmatch '(?i)\\(Cache|Code Cache|GPUCache|Crashpad|Logs)\\') {
+                            $fSig = if (Test-Path -LiteralPath $fp) { Get-DllSignature $fp } else { $null }
+                            if ($fSig -and $fSig.Valid -and ($fSig.Signer -match $TrustedSignerRegex)) {
+                                # Ignore legitimately signed updates/installers from approved vendors
+                            } else {
+                                $sigLabel = if ($fSig -and $fSig.Valid) { "signed: $($fSig.Signer)" } elseif ($fSig) { "unsigned ($($fSig.Status))" } else { 'exited/deleted' }
+                                Add-Timeline 'WARNING' 'NewFiles' "File $verb mid-match [$sigLabel]: $(Hide-User $fp)"
+                            }
                         }
                     } catch { }
                     Remove-Event -EventIdentifier $fe.EventIdentifier -ErrorAction SilentlyContinue
