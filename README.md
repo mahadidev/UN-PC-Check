@@ -1,14 +1,13 @@
 # UN-PC-Check (`UN_AntiCheat.ps1`)
 
-**Unknown Family** (আমাদের Free Fire Discord কমিউনিটি)-র জন্য মূলত বানানো একটি open-source PC চেক টুল। Unknown Family এটি maintain করে, তবে চাইলে যে কেউ ব্যবহার করতে পারেন। ম্যাচ চলার সময় মডারেটর Discord screen share-এ ফলাফল দেখে যাচাই করতে পারেন।
+**Unknown Family** (আমাদের Free Fire Discord কমিউনিটি)-র জন্য মূলত বানানো একটি open-source PC চেক টুল (v4.2)। Unknown Family এটি maintain করে, তবে চাইলে যে কেউ ব্যবহার করতে পারেন। ম্যাচ চলার সময় মডারেটর Discord screen share-এ ফলাফল দেখে যাচাই করতে পারেন।
 
-**সাপোর্টেড ইমুলেটর:** BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
+**সাপোর্টেড ইমুলেটর:** BlueStacks 4/5, MSI App Player, LDPlayer (`dnplayer`, `LdVBoxHeadless`, `Ld9BoxHeadless`), MEmu, SmartGaGa
 
 ---
 
 
 https://github.com/user-attachments/assets/9ddb5aa8-3361-46e6-8597-69e2c4ba823d
-
 
 ## রান করার আগে AI দিয়ে যাচাই করুন
 
@@ -26,15 +25,24 @@ AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`
 
 ---
 
+## দুটি মোড: SOFT এবং HARD
+
+স্ক্রিপ্ট চালু হলে প্রথমে মোড সিলেক্ট করতে বলবে:
+- **`SOFT` (`1`)** — সাধারণ মোড (Allowlist বন্ধ থাকে, দ্রুত শুরু হয়)।
+- **`HARD` (`2`)** — কঠোর **Allowlist Mode** (শুধু `$AllowedApps`-এ থাকা অনুমোদিত ও ডিজিটালি সাইনড অ্যাপ চলতে পারবে)।
+
 ## কী কী চেক করে
 
-- ইমুলেটরের Root ও ADB সেটিং (BlueStacks ও LDPlayer)
-- BlueStacks macro script এবং AutoHotkey
-- অন্য কোনো প্রোগ্রাম ইমুলেটরের memory read/write করার অনুমতি নিয়ে আছে কি না
-- ইমুলেটরের ভেতরে সন্দেহজনক বা unsigned DLL
-- স্ক্রিনের উপর unsigned click-through overlay
-- ম্যাচ চলাকালে ইমুলেটর বন্ধ বা restart হওয়া
-- স্ক্যানার freeze বা suspend করা হয়েছে কি না
+- **Single / Mirrored Monitor চেক:** ২য় মনিটর Extended থাকলে আগে Duplicate/এক মনিটর করতে হবে; ম্যাচ চলাকালে Extended করলে `FAIL` অ্যালার্ট দেবে।
+- **Memory & Thread Handles:** অন্য কোনো প্রোগ্রাম ইমুলেটরে `VM_READ`, `VM_WRITE`, `CREATE_THREAD`, বা `DUP_HANDLE` খুলেছে কি না (Valid Digital Signature অনুযায়ী যাচাই)।
+- **Injected / Proxy DLLs:** ইমুলেটরের ভেতরে সন্দেহজনক বা unsigned DLL।
+- **Overlays ও Capture-Hidden Windows:** unsigned click-through overlay এবং স্ক্রিন-শেয়ারে লুকানো (`WDA_EXCLUDEFROMCAPTURE`) উইন্ডো (`REVIEW`)।
+- **Emulator Root / ADB ও Config Integrity:** BlueStacks/LDPlayer Root ও ADB সেটিং, চালু থাকা `adb.exe`/`HD-Adb.exe` (পোর্ট `5037`/`5555`), এবং ম্যাচের শুরু ও শেষে `bluestacks.conf`-এর SHA-256 হ্যাশ পরিবর্তন।
+- **Macros ও Remote-Control টুলস:** AutoHotkey, BlueStacks macro script, এবং AnyDesk/TeamViewer/Chrome Remote Desktop।
+- **Chrome রিস্কি ফ্ল্যাগ:** `--load-extension` বা `--remote-debugging-port` (`FAIL`)।
+- **রিয়েল-টাইম মনিটরিং:** `Win32_ProcessStartTrace` (নতুন প্রসেস/LOLBin ট্র্যাকিং) এবং `FileSystemWatcher` (ম্যাচ চলাকালে নতুন `.exe/.dll/.sys/.bat/.ps1/.apk` ফাইল)।
+- **System Checks:** গত ২ ঘণ্টার মধ্যে Event Log wipe (`REVIEW`), unsigned/cheat kernel driver (`FAIL`), সাইনড dual-use driver যেমন `RTCore64`/`MsIo64` (`INFO`), এবং `Secure Boot` / `Test-Signing` / `Defender` স্ট্যাটাস (`INFO`)।
+- **Checks Ran টেবিল:** প্রতিটা চেক `Ran`, `Failed`, বা `Skipped` হিসেবে রিপোর্টে দেখাবে।
 
 ## কীভাবে রান করবেন
 
@@ -46,9 +54,10 @@ AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`
 irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1" | iex
 ```
 
-4. মডারেটর pre-match result দেখবেন।
-5. উইন্ডো minimize করে ম্যাচ খেলুন। উইন্ডো বন্ধ করবেন না।
-6. ম্যাচ শেষে উইন্ডো খুলে `Q` চাপুন, রিপোর্ট দেখাবে।
+4. **`SOFT` (1)** বা **`HARD` (2)** লিখে Enter দিন।
+5. স্ক্রিন **একটি মনিটর / Duplicate** মোডে আছে কি না নিশ্চিত করে Enter দিন।
+6. বড় সবুজ **`NOW YOU CAN START PLAYING THE GAME!`** ব্যানার দেখালে উইন্ডো minimize করে ম্যাচ খেলুন (উইন্ডো বন্ধ করবেন না)।
+7. ম্যাচ শেষে উইন্ডো খুলে `Q` চাপুন — **`PASS` / `REVIEW` / `FAIL`** রিপোর্ট দেখাবে।
 
 ## Privacy ও নিরাপত্তা
 
@@ -59,7 +68,7 @@ irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.p
 
 ## সীমাবদ্ধতা
 
-কোনো flag মানেই চিটিং প্রমাণিত নয়, আবার "CLEAN" মানেই নিশ্চিত fair play নয়। মডারেটর অন্য প্রমাণও বিবেচনা করবেন।
+কোনো flag মানেই চিটিং প্রমাণিত নয়, আবার **`PASS`** মানেই নিশ্চিত fair play নয় (যেমন: দ্বিতীয় PC, capture card, DMA/hardware device বা Android-এর ভেতরের কিছু চিট PowerShell দেখতে পারে না)। মডারেটর অন্য প্রমাণও বিবেচনা করবেন।
 
 ## আপডেট ও Contribution
 
@@ -72,6 +81,7 @@ irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.p
 - কোড বা README উন্নত করতে চাইলে repo fork করে [Pull Request পাঠান](https://github.com/mahadidev/UN-PC-Check/pulls)
 
 যেকোনো ভালো contribution-কে আমরা স্বাগত জানাই। 🤝
+
 ## আমাদের Discord কমিউনিটি
 
 টুর্নামেন্ট, সাপোর্ট বা আপডেটের জন্য **Unknown Family** Discord সার্ভারে জয়েন করুন:
