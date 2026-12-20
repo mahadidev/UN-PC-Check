@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.0 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
+ UN_AntiCheat.ps1  (v5.1 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -38,20 +38,29 @@
    - SELF-PROTECTION & CLOCK DRIFT: Detects untrusted write handles to scanner,
      system clock tampering (Stopwatch vs UTC), timeout-safe ADB execution, and
      BelowNormal priority so game FPS is unaffected.
- v5.0 UPGRADES
+ v5.1 UPGRADES
    - 48H DELETED-FILE FORENSICS (ALL MODES): Checks BAM registry, Recycle Bin
      ($I metadata), NTFS USN Journal (fast tail read), Prefetch & Recent .lnk
      for recently deleted cheats/injectors/DLLs (YELLOW list; confirmed hits RED).
    - SYSTEM BINARY MASQUERADE & WRONG-PATH CHECK: Flags fake/renamed system EXEs
      (explorer.exe, svchost.exe, cmd.exe, etc.) running or deleted outside their
      canonical Windows paths, plus unsigned proxy DLLs in emulator/user folders.
+ v5.1 UPGRADES
+   - TIERED WATCHDOG (LOW FPS IMPACT): Splits live scans into Fast (5s),
+     Medium (20s: handles/DLL/overlay/ImGui), and Slow (60s: kernel drivers).
+   - WATCHDOG PROFILING & STALL FIX: Measures per-scan duration (avg/max ms),
+     catches mid-scan freezes, and reports metrics in Post-Match Audit Report.
+   - FILESYSTEMWATCHER OPTIMIZATION: 64KB buffer, FileName-only NotifyFilter,
+     browser/GPU cache exclusion, and buffer overflow detection.
+   - EVIDENCE ENRICHMENT: Adds cached SHA-256, Parent Process, and Original
+     Filename mismatch to CRITICAL alerts; fixes RecycleBin/ProxyDll display.
 =====================================================================
 #>
 
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$WatchdogSeconds     = 10     # Mid-match scan interval
+$WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
 $UsnRecentHrs        = 2      # USN journal flagged if recreated within this many hours
@@ -199,65 +208,107 @@ if ($Host.Name -ne 'ConsoleHost') {
 $script:ScriptStartTime = Get-Date
 try { (Get-Process -Id $PID -ErrorAction Stop).PriorityClass = 'BelowNormal' } catch { }
 
-# Premium bold white startup intro animation (pure ASCII, works on PS 5.1 & Windows Terminal)
-function Show-IntroAnimation {
-    $top = ' +============================================================================+'
-    $pad = ' |                                                                            |'
-    $a1  = ' |       ##   ##  ##   ##  ##  ##  ##   ##   #####   ##     ##  ##   ##       |'
-    $a2  = ' |       ##   ##  ###  ##  ## ##   ###  ##  ##   ##  ##     ##  ###  ##       |'
-    $a3  = ' |       ##   ##  #### ##  ####    #### ##  ##   ##  ##  #  ##  #### ##       |'
-    $a4  = ' |       ##   ##  ## ####  ## ##   ## ####  ##   ##  ## ### ##  ## ####       |'
-    $a5  = ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |'
-    $sub = ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-    # Clean monochrome fade-in (DarkGray -> Gray -> Pure White)
+# Copilot-CLI style 3D ANSI Shadow logo (pure ASCII source -> runtime Unicode block glyphs, zero packages)
+$script:UnLogoRows = @(
+    '##]   ##] ###]   ##] ##]  ##] ###]   ##]  ######]  ##]    ##] ###]   ##]'
+    '##|   ##| ####]  ##| ##| ##[} ####]  ##| ##[===##] ##|    ##| ####]  ##|'
+    '##|   ##| ##[##] ##| #####[}  ##[##] ##| ##|   ##| ##| #] ##| ##[##] ##|'
+    '##|   ##| ##|{##]##| ##[=##]  ##|{##]##| ##|   ##| ##|###]##| ##|{##]##|'
+    '{######[} ##| {####| ##|  ##] ##| {####| {######[} {###[###[} ##| {####|'
+    ' {=====}  {=}  {===} {=}  {=} {=}  {===}  {=====}   {==}{==}  {=}  {===}'
+)
+
+function Write-UnLogoLine([string]$EncodedRow, [string]$BlockColor = 'White', [string]$ShadowColor = 'DarkGray') {
+    $blk = [char]0x2588
+    $map = @{ '#' = $blk; ']' = [char]0x2557; '|' = [char]0x2551; '=' = [char]0x2550; '}' = [char]0x255D; '[' = [char]0x2554; '{' = [char]0x255A }
+    Write-Host '    ' -NoNewline
+    $buf = ''; $isBlk = $false; $started = $false
+    foreach ($ch in $EncodedRow.ToCharArray()) {
+        $key = [string]$ch
+        $curBlk = ($key -eq '#')
+        $glyph = if ($map.ContainsKey($key)) { $map[$key] } else { $ch }
+        if (-not $started) {
+            $isBlk = $curBlk; $started = $true; $buf = [string]$glyph
+        } elseif ($curBlk -eq $isBlk -or $key -eq ' ') {
+            $buf += $glyph
+        } else {
+            Write-Host $buf -NoNewline -ForegroundColor ($(if ($isBlk) { $BlockColor } else { $ShadowColor }))
+            $isBlk = $curBlk; $buf = [string]$glyph
+        }
+    }
+    if ($buf) {
+        Write-Host $buf -NoNewline -ForegroundColor ($(if ($isBlk) { $BlockColor } else { $ShadowColor }))
+    }
+    Write-Host ''
+}
+
+function Write-UnLogoFrame([string]$BlockColor = 'White', [string]$ShadowColor = 'DarkGray', [string]$FrameColor = 'Gray', [string]$TextColor = 'White') {
+    $tl = [char]0x250C; $tr = [char]0x2510; $bl = [char]0x2514; $br = [char]0x2518
+    $hz = [string]([char]0x2500); $vt = [string]([char]0x2502)
+    $topBar = ' ' + $tl + ($hz * 3) + (' ' * 68) + ($hz * 3) + $tr
+    $botBar = ' ' + $bl + ($hz * 3) + (' ' * 68) + ($hz * 3) + $br
+    $welTxt = '  Welcome to'
+    $subTxt = 'F A M I L Y   |   ANTI-CHEAT v5.1  '
+
+    Write-Host $topBar -ForegroundColor $FrameColor
+    Write-Host (' ' + $vt) -NoNewline -ForegroundColor $FrameColor
+    Write-Host $welTxt.PadRight(74) -NoNewline -ForegroundColor $TextColor
+    Write-Host $vt -ForegroundColor $FrameColor
+    foreach ($r in $script:UnLogoRows) {
+        Write-UnLogoLine $r $BlockColor $ShadowColor
+    }
+    Write-Host (' ' + $vt) -NoNewline -ForegroundColor $FrameColor
+    Write-Host $subTxt.PadLeft(74) -NoNewline -ForegroundColor $TextColor
+    Write-Host $vt -ForegroundColor $FrameColor
+    Write-Host $botBar -ForegroundColor $FrameColor
+}
+
+function Write-UnMissionNotice([switch]$ShowOfflineBadge) {
+    $dot = [char]0x00B7
+    Write-Host (" Version 5.1  $dot  100% Offline  $dot  Read-Only Audit") -ForegroundColor Gray
+    Write-Host ''
+    Write-Host ' Trying to keep the Bangladesh Free Fire Community clean and fair.' -ForegroundColor White
+    Write-Host ' Nothing flagged does NOT prove a player is fair, and a flag alone does NOT' -ForegroundColor Gray
+    Write-Host ' prove a player is a cheater. Enough solid proof is required before deciding' -ForegroundColor Gray
+    Write-Host ' fair or cheater - the final decision always rests with the Moderator.' -ForegroundColor Gray
+    if ($ShowOfflineBadge) {
+        Write-Host ''
+        Write-Host ' [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally.' -ForegroundColor Green
+    }
+    Write-Host (' ' + (([string]([char]0x2500)) * 76)) -ForegroundColor DarkGray
+}
+
+function Show-IntroAnimation {
     $frames = @(
-        @{ Border = 'DarkGray'; Art = 'DarkGray'; Delay = 110 },
-        @{ Border = 'Gray';     Art = 'Gray';     Delay = 130 },
-        @{ Border = 'White';    Art = 'White';    Delay = 420 }
+        @{ B = 'DarkGray'; S = 'DarkGray'; F = 'DarkGray'; T = 'DarkGray'; D = 110 },
+        @{ B = 'Gray';     S = 'DarkGray'; F = 'DarkGray'; T = 'Gray';     D = 130 },
+        @{ B = 'White';    S = 'DarkGray'; F = 'Gray';     T = 'White';    D = 420 }
     )
     foreach ($fr in $frames) {
         Clear-Host
         Write-Host "`n`n"
-        Write-Host $top -ForegroundColor $fr.Border
-        Write-Host $pad -ForegroundColor $fr.Border
-        Write-Host $a1  -ForegroundColor $fr.Art
-        Write-Host $a2  -ForegroundColor $fr.Art
-        Write-Host $a3  -ForegroundColor $fr.Art
-        Write-Host $a4  -ForegroundColor $fr.Art
-        Write-Host $a5  -ForegroundColor $fr.Art
-        Write-Host $pad -ForegroundColor $fr.Border
-        Write-Host $sub -ForegroundColor $fr.Border
-        Write-Host $pad -ForegroundColor $fr.Border
-        Write-Host $top -ForegroundColor $fr.Border
-        Start-Sleep -Milliseconds $fr.Delay
+        Write-UnLogoFrame $fr.B $fr.S $fr.F $fr.T
+        Start-Sleep -Milliseconds $fr.D
     }
 
-    # Clean white loading sweep
+    # Sleek white block loading bar
     Write-Host ''
-    Write-Host '                        [' -NoNewline -ForegroundColor Gray
+    Write-Host '                        ' -NoNewline
+    $blk = [char]0x2588
     for ($i = 1; $i -le 26; $i++) {
-        Write-Host '#' -NoNewline -ForegroundColor White
+        Write-Host $blk -NoNewline -ForegroundColor White
         Start-Sleep -Milliseconds 14
     }
-    Write-Host ']  READY' -ForegroundColor Green
+    Write-Host '  READY' -ForegroundColor Green
     Start-Sleep -Milliseconds 200
 
     # Smooth fade-out
-    foreach ($fo in @(@{ B='Gray'; A='Gray'; D=90 }, @{ B='DarkGray'; A='DarkGray'; D=90 })) {
+    foreach ($fo in @(@{ B='Gray'; S='DarkGray'; F='DarkGray'; T='Gray'; D=85 }, @{ B='DarkGray'; S='DarkGray'; F='DarkGray'; T='DarkGray'; D=85 })) {
         Clear-Host
         Write-Host "`n`n"
-        Write-Host $top -ForegroundColor $fo.B
-        Write-Host $pad -ForegroundColor $fo.B
-        Write-Host $a1  -ForegroundColor $fo.A
-        Write-Host $a2  -ForegroundColor $fo.A
-        Write-Host $a3  -ForegroundColor $fo.A
-        Write-Host $a4  -ForegroundColor $fo.A
-        Write-Host $a5  -ForegroundColor $fo.A
-        Write-Host $pad -ForegroundColor $fo.B
-        Write-Host $sub -ForegroundColor $fo.B
-        Write-Host $pad -ForegroundColor $fo.B
-        Write-Host $top -ForegroundColor $fo.B
+        Write-UnLogoFrame $fo.B $fo.S $fo.F $fo.T
         Start-Sleep -Milliseconds $fo.D
     }
 }
@@ -265,24 +316,8 @@ function Show-IntroAnimation {
 try { Show-IntroAnimation } catch { }
 
 Clear-Host
-Write-Host ' +============================================================================+' -ForegroundColor White
-Write-Host ' |                                                                            |' -ForegroundColor DarkGray
-Write-Host ' |       ##   ##  ##   ##  ##  ##  ##   ##   #####   ##     ##  ##   ##       |' -ForegroundColor White
-Write-Host ' |       ##   ##  ###  ##  ## ##   ###  ##  ##   ##  ##     ##  ###  ##       |' -ForegroundColor White
-Write-Host ' |       ##   ##  #### ##  ####    #### ##  ##   ##  ##  #  ##  #### ##       |' -ForegroundColor White
-Write-Host ' |       ##   ##  ## ####  ## ##   ## ####  ##   ##  ## ### ##  ## ####       |' -ForegroundColor White
-Write-Host ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |' -ForegroundColor White
-Write-Host ' |                                                                            |' -ForegroundColor DarkGray
-Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
-Write-Host ' |                                                                            |' -ForegroundColor DarkGray
-Write-Host ' +============================================================================+' -ForegroundColor White
-Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v5.0   |   100% OFFLINE   |   READ-ONLY AUDIT  ').PadRight(80) -ForegroundColor Black -BackgroundColor White
-Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
-Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
-Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
-Write-Host ' [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally.' -ForegroundColor Green
-Write-Host (' ' + ('=' * 78)) -ForegroundColor DarkGray
-Write-Host ''
+Write-UnLogoFrame 'White' 'DarkGray' 'Gray' 'White'
+Write-UnMissionNotice -ShowOfflineBadge
 
 # ---------------------------------------------------------------
 # 1. NATIVE HELPERS (Embedded C# - Handles, Overlays, Drivers)
@@ -588,6 +623,10 @@ $script:LastTick           = Get-Date
 $script:PreMatchTime       = $null
 $script:PreMatchFlagged    = @()
 $script:DllSigCache        = @{}
+$script:Sha256Cache        = @{}
+$script:ScanTotalMs        = 0.0
+$script:ScanMaxMs          = 0.0
+$script:FswOverflows       = 0
 $script:DllEnumState       = 'NONE'
 $script:DllFailStreak      = 0
 $script:WindowsAppsRoot    = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
@@ -696,35 +735,34 @@ function Write-TimelineLine($e) {
 }
 
 function Show-BrandBanner {
-    Write-Host ' +============================================================================+' -ForegroundColor White
-    Write-Host ' |       ##   ##  ##   ##  ##  ##  ##   ##   #####   ##     ##  ##   ##       |' -ForegroundColor White
-    Write-Host ' |       ##   ##  ###  ##  ## ##   ###  ##  ##   ##  ##     ##  ###  ##       |' -ForegroundColor White
-    Write-Host ' |       ##   ##  #### ##  ####    #### ##  ##   ##  ##  #  ##  #### ##       |' -ForegroundColor White
-    Write-Host ' |       ##   ##  ## ####  ## ##   ## ####  ##   ##  ## ### ##  ## ####       |' -ForegroundColor White
-    Write-Host ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |' -ForegroundColor White
-    Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
-    Write-Host ' +============================================================================+' -ForegroundColor White
-    Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v5.0  |  100% OFFLINE  |  LIVE TOURNAMENT      ').PadRight(80) -ForegroundColor Black -BackgroundColor White
-    Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
-    Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
-    Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
+    Write-UnLogoFrame 'White' 'DarkGray' 'Gray' 'White'
+    Write-UnMissionNotice
 }
 
 function Show-Header([string]$Title) {
-    $bar = ' ' + ('=' * 78)
+    $tl = [char]0x250C; $tr = [char]0x2510; $bl = [char]0x2514; $br = [char]0x2518
+    $hz = [string]([char]0x2500); $vt = [string]([char]0x2502); $dot = [char]0x00B7
     Write-Host ''
     Show-BrandBanner
-    Write-Host ("  $Title").PadRight(80) -ForegroundColor Black -BackgroundColor Gray
-    Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor White
-    Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor White
-    Write-Host $bar -ForegroundColor DarkGray
+    $leftTxt  = "  $Title"
+    $rightTxt = "SESSION #$sessionCode  $dot  $(Get-Now)  "
+    $gapLen   = [Math]::Max(2, (74 - $leftTxt.Length - $rightTxt.Length))
+    Write-Host (' ' + $tl + ($hz * 74) + $tr) -ForegroundColor DarkGray
+    Write-Host (' ' + $vt) -NoNewline -ForegroundColor DarkGray
+    Write-Host $leftTxt -NoNewline -ForegroundColor White
+    Write-Host (' ' * $gapLen) -NoNewline
+    Write-Host $rightTxt -NoNewline -ForegroundColor Gray
+    Write-Host $vt -ForegroundColor DarkGray
+    Write-Host (' ' + $bl + ($hz * 74) + $br) -ForegroundColor DarkGray
     Write-Host ''
 }
 
 function Write-Section([string]$Title) {
+    $tri = [char]0x25B8
+    $hz  = [string]([char]0x2500)
     Write-Host ''
-    Write-Host (' ' + $Title) -ForegroundColor Cyan
-    Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkCyan
+    Write-Host ("  $tri $Title") -ForegroundColor White
+    Write-Host ('  ' + ($hz * 74)) -ForegroundColor DarkGray
 }
 
 function Write-AlertBlock([string[]]$Rows) {
@@ -748,13 +786,56 @@ function Write-AlertBlock([string[]]$Rows) {
     Write-Host ''
 }
 
+function Get-CachedSha256([string]$FilePath) {
+    if (-not $FilePath) { return 'UNREADABLE' }
+    if ($script:Sha256Cache.ContainsKey($FilePath)) { return $script:Sha256Cache[$FilePath] }
+    $h = 'UNREADABLE'
+    try {
+        if (Test-Path -LiteralPath $FilePath) {
+            $h = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop).Hash
+        }
+    } catch { }
+    $script:Sha256Cache[$FilePath] = $h
+    return $h
+}
+
+function Get-FileEvidenceTag([string]$FilePath, [int]$ProcId = 0) {
+    $parts = @()
+    if ($FilePath -and (Test-Path -LiteralPath $FilePath)) {
+        $h = Get-CachedSha256 $FilePath
+        if ($h -and $h -ne 'UNREADABLE') {
+            $shortH = if ($h.Length -ge 16) { $h.Substring(0, 16) } else { $h }
+            $parts += "SHA256:$shortH"
+        }
+        try {
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($FilePath)
+            $leaf = [System.IO.Path]::GetFileName($FilePath)
+            if ($vi.OriginalFilename -and ($vi.OriginalFilename.Trim() -ne '') -and ($vi.OriginalFilename.Trim() -ine $leaf)) {
+                $parts += "OrigName:$($vi.OriginalFilename.Trim())"
+            }
+        } catch { }
+    }
+    if ($ProcId -gt 4) {
+        try {
+            $wp = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId" -ErrorAction SilentlyContinue
+            if ($wp -and $wp.ParentProcessId -gt 4) {
+                $pp = Get-Process -Id $wp.ParentProcessId -ErrorAction SilentlyContinue
+                $ppName = if ($pp) { "$($pp.ProcessName).exe" } else { "PID $($wp.ParentProcessId)" }
+                $parts += "Parent:$ppName"
+            }
+        } catch { }
+    }
+    if ($parts.Count -eq 0) { return '' }
+    return (' {' + ($parts -join ' | ') + '}')
+}
+
 function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
     $script:AlertCount++
-    $hash = 'UNREADABLE'
-    if ($S.Path) { try { $hash = (Get-FileHash -LiteralPath $S.Path -Algorithm SHA256 -ErrorAction Stop).Hash } catch { } }
+    $hash = Get-CachedSha256 $S.Path
+    $evTag = Get-FileEvidenceTag $S.Path ([int]$S.ProcId)
     $stamp = Get-Now
     $pathShown = Hide-User $S.Path
-    Add-Timeline 'CRITICAL' $Category "$Reason | $($S.Name) (PID $($S.ProcId)) | $pathShown | SHA-256 $hash"
+    Add-Timeline 'CRITICAL' $Category "$Reason | $($S.Name) (PID $($S.ProcId)) | $pathShown | SHA-256 $hash$evTag"
     Write-AlertBlock @(
         '!!!  CHEAT ACTIVITY DETECTED MID-MATCH  !!!',
         '',
@@ -764,7 +845,7 @@ function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
         "PROCESS : $($S.Name) (PID $($S.ProcId))",
         "PATH    : $pathShown",
         "SHA-256 : $hash",
-        "DETAIL  : $($S.Detail)"
+        "DETAIL  : $($S.Detail)$evTag"
     )
 }
 
@@ -2345,7 +2426,7 @@ Show-Header 'LIVE SCAN STARTED'
 Select-ScanMode
 
 if ($script:AllowlistMode) {
-    Write-Host "[*] Checking display setup (HARD MODE)..." -ForegroundColor Cyan
+    Write-Host ("  " + [char]0x2022 + " Checking display setup (HARD MODE)...") -ForegroundColor Gray
     try {
         Wait-SingleDesktop
         Set-CheckStatus 'Display' 'Ran'
@@ -2377,7 +2458,7 @@ $script:PreBsHashes = Get-BlueStacksConfigHashes
 # ---------------------------------------------------------------
 # 5. MIDDLE-GROUND SYSTEM CHECKS (LOW FALSE POSITIVE)
 # ---------------------------------------------------------------
-Write-Host "[*] Checking recent Event Log wipes (last 2h)..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking recent Event Log wipes (last 2h)...") -ForegroundColor Gray
 $since = (Get-Date).AddHours(-2)
 try {
     $sec = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $since } -ErrorAction SilentlyContinue)
@@ -2391,7 +2472,7 @@ try {
 # ---------------------------------------------------------------
 # 5B. 48-HOUR DELETED-FILE FORENSICS & WRONG-PATH CHECKS (ALL MODES)
 # ---------------------------------------------------------------
-Write-Host "[*] Checking 48h deleted execution history (BAM)..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking 48h deleted execution history (BAM)...") -ForegroundColor Gray
 try {
     $bamRes = Get-BamDeletedHistory $BamLookbackHrs
     if ($bamRes.Red.Count -gt 0) {
@@ -2403,7 +2484,7 @@ try {
     Set-CheckStatus 'BAM' 'Ran'
 } catch { Set-CheckStatus 'BAM' 'Failed' }
 
-Write-Host "[*] Checking Recycle Bin deleted files (last ${BamLookbackHrs}h)..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking Recycle Bin deleted files (last ${BamLookbackHrs}h)...") -ForegroundColor Gray
 try {
     $rbRes = Get-RecycleBinDeletedHistory $BamLookbackHrs
     if ($rbRes.Red.Count -gt 0) {
@@ -2415,7 +2496,7 @@ try {
     Set-CheckStatus 'RecycleBin' 'Ran'
 } catch { Set-CheckStatus 'RecycleBin' 'Failed' }
 
-Write-Host "[*] Checking NTFS USN Journal for Shift+Deleted files (last ${BamLookbackHrs}h)..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking NTFS USN Journal for Shift+Deleted files (last ${BamLookbackHrs}h)...") -ForegroundColor Gray
 try {
     $usnRes = Get-UsnDeletedHistory $BamLookbackHrs
     if ($usnRes.Wiped) {
@@ -2430,7 +2511,7 @@ try {
     Set-CheckStatus 'USN' 'Ran'
 } catch { Set-CheckStatus 'USN' 'Failed' }
 
-Write-Host "[*] Checking Prefetch & Recent shortcut history (last ${BamLookbackHrs}h)..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking Prefetch & Recent shortcut history (last ${BamLookbackHrs}h)...") -ForegroundColor Gray
 try {
     $pfRes = Get-PrefetchAndRecentSuspects $BamLookbackHrs
     if ($pfRes.Red.Count -gt 0) {
@@ -2442,7 +2523,7 @@ try {
     Set-CheckStatus 'Prefetch' 'Ran'
 } catch { Set-CheckStatus 'Prefetch' 'Failed' }
 
-Write-Host "[*] Checking emulator & user folders for unsigned proxy DLLs..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking emulator & user folders for unsigned proxy DLLs...") -ForegroundColor Gray
 try {
     $proxyDlls = @(Get-WrongPathProxyDlls)
     if ($proxyDlls.Count -gt 0) {
@@ -2452,7 +2533,7 @@ try {
     Set-CheckStatus 'ProxyDll' 'Ran'
 } catch { Set-CheckStatus 'ProxyDll' 'Failed' }
 
-Write-Host "[*] Checking kernel test-signing, Secure Boot & loaded drivers..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking kernel test-signing, Secure Boot & loaded drivers...") -ForegroundColor Gray
 try {
     $testSignSource = $null
     $sso = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'SystemStartOptions' -ErrorAction SilentlyContinue).SystemStartOptions
@@ -2505,7 +2586,7 @@ try {
     Set-CheckStatus 'SecureBoot' 'Skipped'
 }
 
-Write-Host "[*] Checking Windows Defender state (INFO only)..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking Windows Defender state (INFO only)...") -ForegroundColor Gray
 try {
     $mpSt = Get-MpComputerStatus -ErrorAction Stop
     $off = @()
@@ -2521,7 +2602,7 @@ try {
 # ---------------------------------------------------------------
 # 6. MULTI-EMULATOR INTEGRITY + CHEAT DETECTION
 # ---------------------------------------------------------------
-Write-Host "[*] Checking BlueStacks 4/5 & LDPlayer configurations..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking BlueStacks 4/5 & LDPlayer configurations...") -ForegroundColor Gray
 
 # BlueStacks 5 / MSI 5 / BlueStacks 4 config paths
 $bsDirs = @(
@@ -2581,7 +2662,7 @@ foreach ($mRoot in $memuRoots) {
     }
 }
 
-Write-Host "[*] Checking emulator memory access, loaded DLLs, macros and overlays..." -ForegroundColor Cyan
+Write-Host ("  " + [char]0x2022 + " Checking emulator memory access, loaded DLLs, macros and overlays...") -ForegroundColor Gray
 $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
 $runningEmus = @(Get-RunningEmulators)
 if ($runningEmus.Count -eq 0) {
@@ -2744,7 +2825,10 @@ try {
 $prePanels = @()
 try {
     $prePanels = @(Get-SuspiciousPanelProcs)
-    foreach ($s in $prePanels) { Add-Finding 'PanelProcess' $s.Detail $s.Points -Level $s.Level }
+    foreach ($s in $prePanels) {
+        $ev = if ($s.Level -eq 'CRITICAL') { Get-FileEvidenceTag $s.Path ([int]$s.ProcId) } else { '' }
+        Add-Finding 'PanelProcess' ($s.Detail + $ev) $s.Points -Level $s.Level
+    }
     Set-CheckStatus 'PanelProcess' 'Ran'
 } catch { Set-CheckStatus 'PanelProcess' 'Failed' }
 
@@ -2794,15 +2878,62 @@ $checks = [ordered]@{
     MobileLink        = 'USB Android ADB phone / LAN remote ADB links'
     SelfIntegrity     = 'Scanner & Emulator anti-tamper / debugger check'
     PanelProcess      = 'Cheat/Panel processes & unsigned EXEs (any path)'
+    BAM               = 'BAM deleted execution history (last 48h)'
+    USN               = 'NTFS USN Journal deleted/renamed files (last 48h)'
+    Prefetch          = 'Prefetch & Recent shortcut history (last 48h)'
+    RecycleBin        = 'Recycle Bin deleted files (last 48h)'
+    ProxyDll          = 'Unsigned proxy DLLs in wrong/emulator path'
+}
+
+function Write-RiskMeter([int]$RiskScore, [string]$StatusLabel, [string]$BadgeFg, [string]$BadgeBg) {
+    $blkFull  = [string]([char]0x2588)
+    $blkEmpty = [string]([char]0x2591)
+    $filled   = [int][Math]::Round(($RiskScore / 100.0) * 20)
+    $empty    = 20 - $filled
+    $barCol   = if ($StatusLabel -eq 'FAIL') { 'Red' } elseif ($StatusLabel -eq 'REVIEW') { 'Yellow' } else { 'Green' }
+    Write-Host '  RISK SCORE  [' -NoNewline -ForegroundColor Gray
+    if ($filled -gt 0) { Write-Host ($blkFull * $filled) -NoNewline -ForegroundColor $barCol }
+    if ($empty  -gt 0) { Write-Host ($blkEmpty * $empty) -NoNewline -ForegroundColor DarkGray }
+    Write-Host ("]  {0,3} / 100   " -f $RiskScore) -NoNewline -ForegroundColor White
+    Write-Host "  $StatusLabel  " -ForegroundColor $BadgeFg -BackgroundColor $BadgeBg
 }
 
 function Write-ChecksRanTable {
-    Write-Host '  CHECKS RAN:' -ForegroundColor Cyan
-    foreach ($k in $script:CheckStatus.Keys) {
-        $st = $script:CheckStatus[$k]
-        $col = if ($st -eq 'Ran') { 'Green' } elseif ($st -eq 'Failed') { 'Red' } else { 'DarkGray' }
-        Write-Host ("    {0,-18} : {1}" -f $k, $st) -ForegroundColor $col
+    $tl = [char]0x250C; $tr = [char]0x2510; $bl = [char]0x2514; $br = [char]0x2518
+    $tm = [char]0x252C; $bm = [char]0x2534; $hz = [string]([char]0x2500); $vt = [string]([char]0x2502)
+    $dotOn = [char]0x25CF; $dotOff = [char]0x25CB; $xMark = 'X'
+
+    $keys = @($script:CheckStatus.Keys)
+    $half = [int][Math]::Ceiling($keys.Count / 2.0)
+
+    Write-Host ('  ' + $tl + ($hz * 36) + $tm + ($hz * 36) + $tr) -ForegroundColor DarkGray
+    for ($i = 0; $i -lt $half; $i++) {
+        $kL = $keys[$i]
+        $sL = $script:CheckStatus[$kL]
+        $cL = if ($sL -eq 'Ran') { 'Green' } elseif ($sL -eq 'Failed') { 'Red' } else { 'DarkGray' }
+        $iL = if ($sL -eq 'Ran') { $dotOn } elseif ($sL -eq 'Failed') { $xMark } else { $dotOff }
+
+        Write-Host ('  ' + $vt + '  ') -NoNewline -ForegroundColor DarkGray
+        Write-Host "$iL " -NoNewline -ForegroundColor $cL
+        Write-Host ("{0,-20}" -f $kL) -NoNewline -ForegroundColor ($(if ($sL -eq 'Skipped') { 'DarkGray' } else { 'Gray' }))
+        Write-Host ("{0,-10}" -f $sL) -NoNewline -ForegroundColor $cL
+        Write-Host ('  ' + $vt + '  ') -NoNewline -ForegroundColor DarkGray
+
+        $j = $i + $half
+        if ($j -lt $keys.Count) {
+            $kR = $keys[$j]
+            $sR = $script:CheckStatus[$kR]
+            $cR = if ($sR -eq 'Ran') { 'Green' } elseif ($sR -eq 'Failed') { 'Red' } else { 'DarkGray' }
+            $iR = if ($sR -eq 'Ran') { $dotOn } elseif ($sR -eq 'Failed') { $xMark } else { $dotOff }
+            Write-Host "$iR " -NoNewline -ForegroundColor $cR
+            Write-Host ("{0,-20}" -f $kR) -NoNewline -ForegroundColor ($(if ($sR -eq 'Skipped') { 'DarkGray' } else { 'Gray' }))
+            Write-Host ("{0,-10}" -f $sR) -NoNewline -ForegroundColor $cR
+            Write-Host ('  ' + $vt) -ForegroundColor DarkGray
+        } else {
+            Write-Host ((' ' * 34) + $vt) -ForegroundColor DarkGray
+        }
     }
+    Write-Host ('  ' + $bl + ($hz * 36) + $bm + ($hz * 36) + $br) -ForegroundColor DarkGray
 }
 
 function Write-FindingsList {
@@ -2826,22 +2957,28 @@ function Write-FindingsList {
 }
 
 Show-Header 'PRE-MATCH SCAN RESULT'
-Write-Host ("  RISK SCORE : {0} / 100   " -f $score) -NoNewline -ForegroundColor White
-Write-Host "  $status  " -ForegroundColor $fg -BackgroundColor $bg
+Write-RiskMeter $score $status $fg $bg
 Write-Host ''
 Write-FindingsList
-Write-Host ''
+Write-Section 'CHECKS RAN SUMMARY'
 Write-ChecksRanTable
 Write-Host ''
-Write-Host ('=' * 80) -ForegroundColor Cyan
 
 # ---------------------------------------------------------------
 # 8. LIVE WATCHDOG FUNCTIONS
 # ---------------------------------------------------------------
 function Invoke-WatchdogScan {
     $script:TotalWatchdogScans++
+    $scanSw = [Diagnostics.Stopwatch]::StartNew()
+    $tick = $script:TotalWatchdogScans
+    # Tiered scheduling to keep game FPS smooth:
+    # Fast (every 5s): Emulator, Display, ADB, MobileLink, Panel/Masquerade procs
+    # Medium (every 20s + tick 1): AHK, Memory Handles, DLLs, Overlays, CaptureHidden, ImGui, SelfIntegrity
+    # Slow (every 60s + tick 1): Kernel Drivers
+    $runMedium = ($tick -eq 1) -or (($tick % 4) -eq 0)
+    $runSlow   = ($tick -eq 1) -or (($tick % 12) -eq 0)
 
-    # 1. Multi-Emulator state
+    # [FAST - 5s] 1. Multi-Emulator state
     $emus    = @(Get-RunningEmulators)
     $curPids = @($emus | ForEach-Object { $_.Id })
     $emuNow  = ($curPids.Count -gt 0)
@@ -2869,7 +3006,7 @@ function Invoke-WatchdogScan {
     $script:EmuPids  = $curPids
     $script:EmuState = if ($emuNow) { "RUNNING ($($script:ActiveEmuName))" } else { 'NOT RUNNING' }
 
-    # 1b. Monitor switched back to extended mid-match (HARD MODE only)
+    # [FAST - 5s] 1b. Monitor switched back to extended mid-match (HARD MODE only)
     if ($script:AllowlistMode) {
         try {
             $dNow = Get-DisplayInfo
@@ -2881,77 +3018,7 @@ function Invoke-WatchdogScan {
         } catch { }
     }
 
-    # 2. Newly loaded Kernel Drivers mid-match (BYOVD / Unsigned)
-    foreach ($s in @(Get-KernelDriverSuspects)) {
-        if ($s.Level -eq 'INFO') { continue }
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s "Suspicious kernel driver loaded mid-match: $($s.Reason)" 'KernelDriver'
-    }
-
-    # 3. AutoHotkey launched mid-match
-    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        if ($_.ProcessName -like 'AutoHotkey*') { return $true }
-        $ap = $null; try { $ap = $_.Path } catch { }
-        if ($ap) {
-            try {
-                $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ap)
-                if ($vi.OriginalFilename -match '(?i)AutoHotkey' -or $vi.ProductName -match '(?i)AutoHotkey') { return $true }
-            } catch { }
-        }
-        return $false
-    })) {
-        $key = $null; try { $key = "ahk:$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
-        if ($alerted.ContainsKey($key)) { continue }
-        $alerted[$key] = $true
-        $path = $null; try { $path = $p.Path } catch { }
-        $stub = [pscustomobject]@{ Name = $p.ProcessName; ProcId = $p.Id; Path = $path; Detail = "PID $($p.Id)" }
-        Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
-    }
-
-    # 4. New memory handles
-    foreach ($s in @(Get-HandleSuspects)) {
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s 'Memory access to Emulator detected mid-match' 'MemoryHandle'
-    }
-
-    # 5. Injected / proxy DLL modules
-    foreach ($s in @(Get-DllSuspects)) {
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s "Injected / proxy DLL inside Emulator detected mid-match: $($s.Reason)" 'DllInjection'
-    }
-    if ($script:DllEnumState -eq 'FAILED') {
-        $script:DllFailStreak++
-        if ($script:DllFailStreak -eq 3) {
-            Add-Timeline 'WARNING' 'DllInjection' 'Emulator module list unreadable for 3 consecutive scans (retrying every cycle)'
-        }
-    } elseif ($script:DllEnumState -eq 'OK') {
-        $script:DllFailStreak = 0
-    }
-
-    # 6. New overlays
-    foreach ($s in @(Get-OverlaySuspects)) {
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s 'Unsigned overlay window detected mid-match' 'Overlay'
-    }
-
-    # 7. New capture-hidden / Stream-Mode windows (unsigned -> CRITICAL alert, signed -> REVIEW)
-    foreach ($s in @(Get-CaptureHiddenSuspects)) {
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        if ($s.Unsigned) {
-            Invoke-CheatAlert $s 'Unsigned Stream-Mode / Capture-Hidden window detected mid-match' 'CaptureHidden'
-        } else {
-            Add-Timeline 'WARNING' 'CaptureHidden' "$($s.Detail)  [mid-match REVIEW]"
-            Write-Host ''
-            Write-Badge 'WARNING' "Capture-hidden window detected mid-match (REVIEW): $($s.Detail)"
-        }
-    }
-
-    # 8. Active ADB re-enabled mid-match (adb.exe / HD-Adb.exe / ports 5037 & 5555)
+    # [FAST - 5s] 2. Active ADB re-enabled mid-match (adb.exe / HD-Adb.exe / ports 5037 & 5555)
     foreach ($adbHit in @(Get-ActiveAdbSuspects)) {
         $key = "adb:$adbHit"
         if ($alerted.ContainsKey($key)) { continue }
@@ -2960,21 +3027,7 @@ function Invoke-WatchdogScan {
         Invoke-CheatAlert $stub 'ADB process or port became active mid-match' 'ActiveADB'
     }
 
-    # 9. New ImGui windows mid-match
-    foreach ($s in @(Get-ImGuiSuspects)) {
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s 'ImGui window (cheat menu framework) detected mid-match' 'ImGui'
-    }
-
-    # 10. Self-integrity / Debugger attached to scanner or emulator mid-match
-    foreach ($s in @(Get-SelfIntegritySuspects)) {
-        if ($alerted.ContainsKey($s.Key)) { continue }
-        $alerted[$s.Key] = $true
-        Invoke-CheatAlert $s 'Anti-tamper / Debugger activity detected mid-match' 'SelfIntegrity'
-    }
-
-    # 11. USB ADB phone or LAN remote ADB connection mid-match
+    # [FAST - 5s] 3. USB ADB phone or LAN remote ADB connection mid-match
     foreach ($mHit in @(Get-MobileLinkSuspects)) {
         $key = "mob:$mHit"
         if ($alerted.ContainsKey($key)) { continue }
@@ -2983,17 +3036,118 @@ function Invoke-WatchdogScan {
         Invoke-CheatAlert $stub 'USB ADB phone or LAN remote ADB link detected mid-match' 'MobileLink'
     }
 
-    # 12. Cheat/Panel process or unsigned user-folder EXE launched mid-match
+    # [FAST - 5s] 4. Cheat/Panel/Masqueraded process or unsigned user-folder EXE launched mid-match
     foreach ($s in @(Get-SuspiciousPanelProcs)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
         if ($s.Level -eq 'CRITICAL') {
-            Invoke-CheatAlert $s 'Cheat/Panel process detected mid-match' 'PanelProcess'
+            Invoke-CheatAlert $s 'Cheat/Panel or masqueraded process detected mid-match' 'PanelProcess'
         } else {
             Add-Timeline 'WARNING' 'PanelProcess' "$($s.Detail)  [mid-match REVIEW]"
             Write-Host ''
             Write-Badge 'WARNING' "Unsigned user-folder EXE launched mid-match (REVIEW): $($s.Detail)"
         }
+    }
+
+    # [MEDIUM - 20s] Heavy handle, DLL, window, overlay, ImGui & self-integrity scans
+    if ($runMedium) {
+        # 5. AutoHotkey launched mid-match
+        foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            if ($_.ProcessName -like 'AutoHotkey*') { return $true }
+            $ap = $null; try { $ap = $_.Path } catch { }
+            if ($ap) {
+                try {
+                    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ap)
+                    if ($vi.OriginalFilename -match '(?i)AutoHotkey' -or $vi.ProductName -match '(?i)AutoHotkey') { return $true }
+                } catch { }
+            }
+            return $false
+        })) {
+            $key = $null; try { $key = "ahk:$($p.Id):$($p.StartTime.Ticks)" } catch { continue }
+            if ($alerted.ContainsKey($key)) { continue }
+            $alerted[$key] = $true
+            $path = $null; try { $path = $p.Path } catch { }
+            $stub = [pscustomobject]@{ Name = $p.ProcessName; ProcId = $p.Id; Path = $path; Detail = "PID $($p.Id)" }
+            Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
+        }
+
+        # 6. New memory handles
+        foreach ($s in @(Get-HandleSuspects)) {
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            Invoke-CheatAlert $s 'Memory access to Emulator detected mid-match' 'MemoryHandle'
+        }
+
+        # 7. Injected / proxy DLL modules
+        foreach ($s in @(Get-DllSuspects)) {
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            Invoke-CheatAlert $s "Injected / proxy DLL inside Emulator detected mid-match: $($s.Reason)" 'DllInjection'
+        }
+        if ($script:DllEnumState -eq 'FAILED') {
+            $script:DllFailStreak++
+            if ($script:DllFailStreak -eq 3) {
+                Add-Timeline 'WARNING' 'DllInjection' 'Emulator module list unreadable for 3 consecutive scans (retrying every cycle)'
+            }
+        } elseif ($script:DllEnumState -eq 'OK') {
+            $script:DllFailStreak = 0
+        }
+
+        # 8. New overlays
+        foreach ($s in @(Get-OverlaySuspects)) {
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            Invoke-CheatAlert $s 'Unsigned overlay window detected mid-match' 'Overlay'
+        }
+
+        # 9. New capture-hidden / Stream-Mode windows (unsigned -> CRITICAL alert, signed -> REVIEW)
+        foreach ($s in @(Get-CaptureHiddenSuspects)) {
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            if ($s.Unsigned) {
+                Invoke-CheatAlert $s 'Unsigned Stream-Mode / Capture-Hidden window detected mid-match' 'CaptureHidden'
+            } else {
+                Add-Timeline 'WARNING' 'CaptureHidden' "$($s.Detail)  [mid-match REVIEW]"
+                Write-Host ''
+                Write-Badge 'WARNING' "Capture-hidden window detected mid-match (REVIEW): $($s.Detail)"
+            }
+        }
+
+        # 10. New ImGui windows mid-match
+        foreach ($s in @(Get-ImGuiSuspects)) {
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            Invoke-CheatAlert $s 'ImGui window (cheat menu framework) detected mid-match' 'ImGui'
+        }
+
+        # 11. Self-integrity / Debugger attached to scanner or emulator mid-match
+        foreach ($s in @(Get-SelfIntegritySuspects)) {
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            Invoke-CheatAlert $s 'Anti-tamper / Debugger activity detected mid-match' 'SelfIntegrity'
+        }
+    }
+
+    # [SLOW - 60s] 12. Newly loaded Kernel Drivers mid-match (BYOVD / Unsigned)
+    if ($runSlow) {
+        foreach ($s in @(Get-KernelDriverSuspects)) {
+            if ($s.Level -eq 'INFO') { continue }
+            if ($alerted.ContainsKey($s.Key)) { continue }
+            $alerted[$s.Key] = $true
+            Invoke-CheatAlert $s "Suspicious kernel driver loaded mid-match: $($s.Reason)" 'KernelDriver'
+        }
+    }
+
+    # Performance profiling & mid-scan freeze/stall detection
+    $scanSw.Stop()
+    $ms = $scanSw.Elapsed.TotalMilliseconds
+    $script:ScanTotalMs += $ms
+    if ($ms -gt $script:ScanMaxMs) { $script:ScanMaxMs = $ms }
+    if ($scanSw.Elapsed.TotalSeconds -gt $StallThresholdSec) {
+        $script:StallEvents++
+        $script:StallSeconds += $scanSw.Elapsed.TotalSeconds
+        Add-Timeline 'CRITICAL' 'Integrity' ("Watchdog scan was FROZEN/STALLED for {0:N0} seconds during scan #$tick" -f $scanSw.Elapsed.TotalSeconds)
+        $script:AlertCount++
     }
 }
 
@@ -3003,8 +3157,11 @@ function Clear-StatusLine {
 }
 
 function Update-StatusLine([int]$SecondsToScan) {
+    $dot   = [char]0x00B7
+    $bul   = [char]0x25CF
     $clock = (Get-Date).ToString('hh:mm:ss tt')
-    $text  = "[WATCHDOG ACTIVE - $clock] Monitoring Emulator... [$($script:EmuState)] | #$sessionCode | Scans: $($script:TotalWatchdogScans) | Alerts: $($script:AlertCount) | Next: ${SecondsToScan}s | Q = end"
+    $emuLbl = if ($script:ActiveEmuName -and $script:ActiveEmuName -ne 'None') { $script:ActiveEmuName } else { 'Waiting Emulator' }
+    $text  = " $bul LIVE $dot $clock $dot $emuLbl $dot #$sessionCode $dot Scans: $($script:TotalWatchdogScans) $dot Alerts: $($script:AlertCount) $dot Q = End"
     $width = 100; try { $width = $Host.UI.RawUI.WindowSize.Width } catch { }
     if ($text.Length -gt ($width - 1)) { $text = $text.Substring(0, $width - 1) }
     $color = if ($script:AlertCount -gt 0) { 'Red' } else { 'Green' }
@@ -3032,7 +3189,7 @@ function Get-ScanIntegrity {
 }
 
 function Invoke-PostMatchRecheck {
-    Write-Host "[*] Running post-match forensic re-check..." -ForegroundColor Cyan
+    Write-Host ("  " + [char]0x2022 + " Running post-match forensic re-check...") -ForegroundColor Gray
     # Check bluestacks.conf SHA-256 hash against match start
     try {
         $postBsHashes = Get-BlueStacksConfigHashes
@@ -3062,6 +3219,8 @@ function Show-PostMatchReport($Integrity) {
     Write-Host ("  Match start  : " + $script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Match end    : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Duration     : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
+    $avgMs = if ($script:TotalWatchdogScans -gt 0) { [int]($script:ScanTotalMs / $script:TotalWatchdogScans) } else { 0 }
+    Write-Host ("  Watchdog perf: {0} scans | avg {1} ms | max {2} ms | FSW overflows: {3}" -f $script:TotalWatchdogScans, $avgMs, [int]$script:ScanMaxMs, $script:FswOverflows) -ForegroundColor Gray
 
     $preFlagged = @($script:PreMatchFlagged)
     $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
@@ -3092,19 +3251,28 @@ function Show-PostMatchReport($Integrity) {
         foreach ($e in $alerts) { Write-TimelineLine $e }
     }
 
-    Write-Host ''
-    Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
     Write-Section '5. CHECKS RAN SUMMARY'
     Write-ChecksRanTable
+    Write-Host ''
     $anyFailed = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
+    $dTL = [char]0x2554; $dTR = [char]0x2557; $dBL = [char]0x255A; $dBR = [char]0x255D
+    $dHZ = [string]([char]0x2550); $dVT = [string]([char]0x2551); $bul = [char]0x25CF
     if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
-        Write-Host '  OVERALL: [FAIL - RED]  Review required - see flagged items above.  ' -ForegroundColor White -BackgroundColor Red
+        $vCol = 'Red'; $vBadge = 'FAIL - RED'; $vBg = 'Red'; $vFg = 'White'
+        $vMsg = 'Review required - verify flagged items & proof above.'
     } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
-        Write-Host '  OVERALL: [REVIEW - YELLOW]  Moderator judgment needed (or a check failed).  ' -ForegroundColor Black -BackgroundColor Yellow
+        $vCol = 'Yellow'; $vBadge = 'REVIEW - YELLOW'; $vBg = 'Yellow'; $vFg = 'Black'
+        $vMsg = 'Moderator judgment needed (or a check failed).'
     } else {
-        Write-Host '  OVERALL: [PASS - GREEN]  No problems found by the checks that ran.  ' -ForegroundColor Black -BackgroundColor Green
+        $vCol = 'Green'; $vBadge = 'PASS - GREEN'; $vBg = 'Green'; $vFg = 'Black'
+        $vMsg = 'No issues found by the checks that ran.'
     }
-    Write-Host (' ' + ('=' * 78)) -ForegroundColor Cyan
+    Write-Host ('  ' + $dTL + ($dHZ * 74) + $dTR) -ForegroundColor $vCol
+    Write-Host ('  ' + $dVT + '  ') -NoNewline -ForegroundColor $vCol
+    Write-Host " $bul $vBadge " -NoNewline -ForegroundColor $vFg -BackgroundColor $vBg
+    Write-Host ('  ' + $vMsg).PadRight(74 - 5 - $vBadge.Length) -NoNewline -ForegroundColor White
+    Write-Host $dVT -ForegroundColor $vCol
+    Write-Host ('  ' + $dBL + ($dHZ * 74) + $dBR) -ForegroundColor $vCol
     Write-Host ''
 }
 
@@ -3145,26 +3313,55 @@ if ($script:EmuEverSeen) {
     Add-Timeline 'INFO' 'Emulator' 'No emulator running yet at match start (waiting for player to launch)'
 }
 
+$dTL = [char]0x2554; $dTR = [char]0x2557; $dBL = [char]0x255A; $dBR = [char]0x255D
+$dML = [char]0x2560; $dMR = [char]0x2563; $dHZ = [string]([char]0x2550); $dVT = [string]([char]0x2551)
+$sML = [char]0x255F; $sMR = [char]0x2562; $sHZ = [string]([char]0x2500); $dot = [char]0x00B7; $bul = [char]0x25CF
+$cardCol = if ($status -eq 'FAIL') { 'Red' } else { 'Green' }
+
 Write-Host ''
-Write-Host ('#' * 80) -ForegroundColor Green
-Write-Host ''
-Write-Host '        ===============================================================' -ForegroundColor Green
-Write-Host '        |                                                             |' -ForegroundColor Green
+Write-Host ('  ' + $dTL + ($dHZ * 74) + $dTR) -ForegroundColor $cardCol
+Write-Host ('  ' + $dVT + (' ' * 74) + $dVT) -ForegroundColor $cardCol
+Write-Host ('  ' + $dVT) -NoNewline -ForegroundColor $cardCol
 if ($status -eq 'FAIL') {
-    Write-Host '        |     DO NOT START - ADMIN MUST REVIEW FLAGGED ITEMS!           |' -ForegroundColor White -BackgroundColor Red
+    $cta = "  $bul  DO NOT START - MODERATOR MUST REVIEW FLAGGED ITEMS!  "
+    $pL = [int][Math]::Floor((74 - $cta.Length) / 2); $pR = 74 - $cta.Length - $pL
+    Write-Host (' ' * $pL) -NoNewline
+    Write-Host $cta -NoNewline -ForegroundColor White -BackgroundColor Red
+    Write-Host (' ' * $pR) -NoNewline
 } else {
-    Write-Host '        |          NOW YOU CAN START PLAYING THE GAME!                |' -ForegroundColor White -BackgroundColor DarkGreen
+    $cta = "  $bul  NOW YOU CAN START PLAYING THE GAME!  "
+    $pL = [int][Math]::Floor((74 - $cta.Length) / 2); $pR = 74 - $cta.Length - $pL
+    Write-Host (' ' * $pL) -NoNewline
+    Write-Host $cta -NoNewline -ForegroundColor White -BackgroundColor DarkGreen
+    Write-Host (' ' * $pR) -NoNewline
 }
-Write-Host '        |                                                             |' -ForegroundColor Green
-Write-Host '        ===============================================================' -ForegroundColor Green
-Write-Host ''
-Write-Host ("   MODE: {0}   |   SESSION: #{1}   |   STARTED: {2}" -f $script:ModeLabel, $sessionCode, (Get-Now)) -ForegroundColor Black -BackgroundColor Green
-Write-Host ''
-Write-Host "   1. Moderators: check the PRE-MATCH RESULT above (scroll up if needed)." -ForegroundColor Yellow
-Write-Host "   2. Player: MINIMIZE this window now and start playing." -ForegroundColor Green
-Write-Host "   3. Do NOT close this window. Keep it running during the entire match." -ForegroundColor Yellow
-Write-Host "   4. After the match: RESTORE this window and press 'Q' for the report." -ForegroundColor Green
-Write-Host ('#' * 80) -ForegroundColor Green
+Write-Host $dVT -ForegroundColor $cardCol
+Write-Host ('  ' + $dVT + (' ' * 74) + $dVT) -ForegroundColor $cardCol
+Write-Host ('  ' + $dML + ($dHZ * 74) + $dMR) -ForegroundColor $cardCol
+
+$metaLine = if ($script:AllowlistMode) {
+    "   MODE: $($script:ModeLabel)  $dot  SESSION #$sessionCode  $dot  $(Get-Now)"
+} else {
+    "   SESSION #$sessionCode  $dot  STARTED: $(Get-Now)  $dot  100% OFFLINE"
+}
+Write-Host ('  ' + $dVT) -NoNewline -ForegroundColor $cardCol
+Write-Host $metaLine.PadRight(74) -NoNewline -ForegroundColor White
+Write-Host $dVT -ForegroundColor $cardCol
+Write-Host ('  ' + $sML + ($sHZ * 74) + $sMR) -ForegroundColor DarkGray
+
+$steps = @(
+    @{ N='1.'; K='Moderator : '; T='Check the Pre-Match Result above (scroll up if needed).'; C='Gray'  },
+    @{ N='2.'; K='Player    : '; T='MINIMIZE this window now and start playing.';            C='White' },
+    @{ N='3.'; K='Keep open : '; T='Do NOT close this window during the match.';             C='Gray'  },
+    @{ N='4.'; K='Match end : '; T="Restore this window and press 'Q' for the report.";      C='White' }
+)
+foreach ($st in $steps) {
+    $rowTxt = "   $($st.N) $($st.K)$($st.T)"
+    Write-Host ('  ' + $dVT) -NoNewline -ForegroundColor $cardCol
+    Write-Host $rowTxt.PadRight(74) -NoNewline -ForegroundColor $st.C
+    Write-Host $dVT -ForegroundColor $cardCol
+}
+Write-Host ('  ' + $dBL + ($dHZ * 74) + $dBR) -ForegroundColor $cardCol
 Write-Host ''
 
 # Real-time process start trace (catches short-lived injectors between 10s scans)
@@ -3184,11 +3381,14 @@ try {
     foreach ($wp in $watchPaths) {
         $fsw = New-Object System.IO.FileSystemWatcher
         $fsw.Path = $wp
+        $fsw.InternalBufferSize = 65536
+        $fsw.NotifyFilter = [System.IO.NotifyFilters]::FileName
         $fsw.IncludeSubdirectories = $true
         $fsw.EnableRaisingEvents = $true
         $idx = $script:FileWatchers.Count
         Register-ObjectEvent -InputObject $fsw -EventName Created -SourceIdentifier ("UN_FSW_C_$idx") | Out-Null
         Register-ObjectEvent -InputObject $fsw -EventName Renamed -SourceIdentifier ("UN_FSW_R_$idx") | Out-Null
+        Register-ObjectEvent -InputObject $fsw -EventName Error   -SourceIdentifier ("UN_FSW_E_$idx") | Out-Null
         $script:FileWatchers += $fsw
     }
     Set-CheckStatus 'NewFiles' 'Ran'
@@ -3273,7 +3473,7 @@ try {
                     try {
                         $fp = [string]$fe.SourceEventArgs.FullPath
                         $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
-                        if ($WatchFileExts -contains $ext -and $fp -notmatch '(?i)\\(Cache|Code Cache|GPUCache|Crashpad|Logs)\\') {
+                        if ($WatchFileExts -contains $ext -and $fp -notmatch '(?i)\\(Cache|Code Cache|GPUCache|Crashpad|Logs|Service Worker|IndexedDB|Local Storage|Session Storage|WebStorage|ShaderCache|DXCache|NV_Cache|scoped_dir)\\') {
                             $fSig = if (Test-Path -LiteralPath $fp) { Get-DllSignature $fp } else { $null }
                             if ($fSig -and $fSig.Valid -and ($fSig.Signer -match $TrustedSignerRegex)) {
                                 # Ignore legitimately signed updates/installers from approved vendors
@@ -3285,6 +3485,13 @@ try {
                     } catch { }
                     Remove-Event -EventIdentifier $fe.EventIdentifier -ErrorAction SilentlyContinue
                 }
+            }
+            foreach ($ee in @(Get-Event -SourceIdentifier ("UN_FSW_E_$wi") -ErrorAction SilentlyContinue)) {
+                $script:FswOverflows++
+                if ($script:FswOverflows -eq 1) {
+                    Add-Timeline 'WARNING' 'NewFiles' 'FileSystemWatcher buffer overflow occurred (high disk activity) - some new-file events may have been missed'
+                }
+                Remove-Event -EventIdentifier $ee.EventIdentifier -ErrorAction SilentlyContinue
             }
         }
 
@@ -3303,6 +3510,7 @@ try {
     for ($wi = 0; $wi -lt $script:FileWatchers.Count; $wi++) {
         try { Unregister-Event -SourceIdentifier ("UN_FSW_C_$wi") -ErrorAction SilentlyContinue } catch { }
         try { Unregister-Event -SourceIdentifier ("UN_FSW_R_$wi") -ErrorAction SilentlyContinue } catch { }
+        try { Unregister-Event -SourceIdentifier ("UN_FSW_E_$wi") -ErrorAction SilentlyContinue } catch { }
         try { $script:FileWatchers[$wi].Dispose() } catch { }
     }
     $script:MatchEndTime = Get-Date
