@@ -84,7 +84,7 @@ $WindowsAppsRequireRegistered = $true
 
 # Deleted BAM entries matching any of these patterns are ignored
 $BamIgnorePatterns = @(
-    'MicrosoftEdgeUpdate', 'GoogleUpdate', 'Update\.exe', 'squirrel', 'setup', 'install', 'unins',
+    'MicrosoftEdgeUpdate', 'msedgewebview2', 'GoogleUpdate', 'Update\.exe', 'squirrel', 'setup', 'install', 'unins',
     'chrome_installer', 'OneDriveSetup', 'dismhost', 'MpCmdRun',
     'VC_redist\.(x86|x64)\.exe', 'wixstdba\.exe', 'python-\d+\.\d+\.\d+(-amd64)?\.exe',
     'MSI Center\.exe', 'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL',
@@ -316,8 +316,6 @@ function Show-IntroAnimation {
 try { Show-IntroAnimation } catch { }
 
 Clear-Host
-Write-UnLogoFrame 'White' 'DarkGray' 'Gray' 'White'
-Write-UnMissionNotice -ShowOfflineBadge
 
 # ---------------------------------------------------------------
 # 1. NATIVE HELPERS (Embedded C# - Handles, Overlays, Drivers)
@@ -487,9 +485,9 @@ public static class AcNative
         return res;
     }
 
-    public static int[] FindCaptureHiddenWindows()
+    public static string[] FindCaptureHiddenWindows()
     {
-        var pids = new HashSet<int>();
+        var map = new Dictionary<int, uint>();
         EnumWindows(delegate (IntPtr h, IntPtr l)
         {
             uint a;
@@ -498,13 +496,18 @@ public static class AcNative
             {
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
-                pids.Add((int)pid);
+                int ipid = (int)pid;
+                uint prev;
+                if (!map.TryGetValue(ipid, out prev) || a == 0x11)
+                {
+                    map[ipid] = a;
+                }
             }
             return true;
         }, IntPtr.Zero);
-        var res = new int[pids.Count];
-        pids.CopyTo(res);
-        return res;
+        var res = new List<string>(map.Count);
+        foreach (var kv in map) res.Add(kv.Key + "|" + kv.Value);
+        return res.ToArray();
     }
 
     public static bool IsProcessDebugged(int pid)
@@ -742,7 +745,7 @@ function Show-BrandBanner {
 function Show-Header([string]$Title) {
     $tl = [char]0x250C; $tr = [char]0x2510; $bl = [char]0x2514; $br = [char]0x2518
     $hz = [string]([char]0x2500); $vt = [string]([char]0x2502); $dot = [char]0x00B7
-    Write-Host ''
+    Clear-Host
     Show-BrandBanner
     $leftTxt  = "  $Title"
     $rightTxt = "SESSION #$sessionCode  $dot  $(Get-Now)  "
@@ -975,7 +978,12 @@ function Get-OverlaySuspects {
 
 function Get-CaptureHiddenSuspects {
     $out = @()
-    foreach ($hPid in [AcNative]::FindCaptureHiddenWindows()) {
+    $drmSafeSigners = '(?i)(Microsoft|Google LLC|Spotify AB|Mozilla|Brave Software|Opera Norway)'
+    foreach ($entry in [AcNative]::FindCaptureHiddenWindows()) {
+        $sp = [string]$entry -split '\|'
+        if ($sp.Count -lt 2) { continue }
+        $hPid = [int]$sp[0]
+        $aff  = [uint32]$sp[1]
         if ($hPid -eq $PID) { continue }
         $op = Get-Process -Id $hPid -ErrorAction SilentlyContinue
         if (-not $op) { continue }
@@ -984,11 +992,14 @@ function Get-CaptureHiddenSuspects {
         $sigTxt = 'unknown'
         if ($opPath) {
             $sig = Get-DllSignature $opPath
-            # Only auto-ignore validly Microsoft-signed core Windows binaries inside C:\Windows\
+            # Auto-ignore validly Microsoft-signed core Windows binaries inside C:\Windows\
             if ($sig.Valid -and ($sig.Signer -match '(?i)Microsoft') -and ($opPath -match '(?i)^[A-Z]:\\Windows\\')) { continue }
+            # Distinguish WDA_MONITOR (0x01, used by DRM browsers/media) vs WDA_EXCLUDEFROMCAPTURE (0x11, Stream-Mode)
+            if ($aff -eq 1 -and $sig.Valid -and ($sig.Signer -match $drmSafeSigners -or $sig.Signer -match $TrustedSignerRegex)) { continue }
             $isUnsigned = (-not $sig.Valid)
             $sigTxt = if ($sig.Valid) { "signed: $($sig.Signer)" } else { "unsigned ($($sig.Status))" }
         }
+        $affLbl = if ($aff -eq 17) { 'WDA_EXCLUDEFROMCAPTURE 0x11 (Stream-Mode)' } elseif ($aff -eq 1) { 'WDA_MONITOR 0x01' } else { "WDA_0x$($aff.ToString('X'))" }
         $start = 0; try { $start = $op.StartTime.Ticks } catch { }
         $out += [pscustomobject]@{
             Key      = "caphide:$($op.ProcessName):$($op.Id):$start"
@@ -996,7 +1007,7 @@ function Get-CaptureHiddenSuspects {
             ProcId   = $op.Id
             Path     = $opPath
             Unsigned = $isUnsigned
-            Detail   = "Stream-Mode / Capture-Hidden window (WDA_EXCLUDEFROMCAPTURE / WDA_MONITOR): '$($op.ProcessName)' (PID $($op.Id)) [$sigTxt] $(Hide-User $opPath)"
+            Detail   = "Capture-hidden window ($affLbl): '$($op.ProcessName)' (PID $($op.Id)) [$sigTxt] $(Hide-User $opPath)"
         }
     }
     return $out
@@ -1234,9 +1245,94 @@ function Wait-AllowlistClean {
     }
 }
 
+function Get-BlueStacksDataDirs {
+    $dirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    # 1. Registry-configured custom DataDir / UserDefinedDir (catches custom D:\ / E:\ installs)
+    foreach ($rk in @(
+        'HKLM:\SOFTWARE\BlueStacks_nxt',
+        'HKLM:\SOFTWARE\BlueStacks_msi5',
+        'HKLM:\SOFTWARE\BlueStacks_nxt_cn',
+        'HKLM:\SOFTWARE\BlueStacks',
+        'HKLM:\SOFTWARE\BlueStacks_msi2'
+    )) {
+        try {
+            $props = Get-ItemProperty -LiteralPath $rk -ErrorAction Stop
+            foreach ($propName in @('DataDir', 'UserDefinedDir')) {
+                $val = $props.$propName
+                if ($val) {
+                    $clean = ([string]$val).TrimEnd('\')
+                    if (Test-Path -LiteralPath $clean) { [void]$dirs.Add($clean) }
+                    $parent = Split-Path -Parent $clean
+                    if ($parent -and (Test-Path -LiteralPath (Join-Path $parent 'bluestacks.conf'))) { [void]$dirs.Add($parent) }
+                }
+            }
+        } catch { }
+    }
+    # 2. Standard ProgramData & all fixed drives fallback
+    foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
+        if (Test-Path -LiteralPath $d) { [void]$dirs.Add($d) }
+    }
+    foreach ($drv in @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+        foreach ($sub in @('BlueStacks_nxt','BlueStacks_msi5','ProgramData\BlueStacks_nxt','ProgramData\BlueStacks_msi5')) {
+            $cand = Join-Path $drv.Name $sub
+            if (Test-Path -LiteralPath (Join-Path $cand 'bluestacks.conf')) { [void]$dirs.Add($cand) }
+        }
+    }
+    return @($dirs)
+}
+
+function Get-LDPlayerRoots {
+    $dirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rk in @('HKCU:\Software\XuanZhi\LDPlayer','HKCU:\Software\XuanZhi\LDPlayer9','HKLM:\SOFTWARE\XuanZhi\LDPlayer','HKLM:\SOFTWARE\XuanZhi\LDPlayer9')) {
+        try {
+            $val = (Get-ItemProperty -LiteralPath $rk -ErrorAction Stop).InstallDir
+            if ($val -and (Test-Path -LiteralPath $val)) { [void]$dirs.Add(([string]$val).TrimEnd('\')) }
+        } catch { }
+    }
+    foreach ($emu in @(Get-RunningEmulators | Where-Object { $_.ProcessName -match '(?i)^(dnplayer|LdVBoxHeadless|Ld9BoxHeadless)$' })) {
+        try { if ($emu.Path) { [void]$dirs.Add((Split-Path -Parent $emu.Path)) } } catch { }
+    }
+    foreach ($drv in @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+        foreach ($sub in @('LDPlayer','Program Files\LDPlayer')) {
+            $cand = Join-Path $drv.Name $sub
+            if (Test-Path -LiteralPath $cand) { [void]$dirs.Add($cand) }
+        }
+    }
+    return @($dirs)
+}
+
+function Get-MEmuRoots {
+    $dirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rk in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\MEmu','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MEmu')) {
+        try {
+            $val = (Get-ItemProperty -LiteralPath $rk -ErrorAction Stop).InstallLocation
+            if ($val) {
+                $vm = Join-Path $val 'MemuHyperv VMs'
+                if (Test-Path -LiteralPath $vm) { [void]$dirs.Add($vm) }
+                elseif (Test-Path -LiteralPath $val) { [void]$dirs.Add($val) }
+            }
+        } catch { }
+    }
+    foreach ($emu in @(Get-RunningEmulators | Where-Object { $_.ProcessName -match '(?i)^MEmuHeadless$' })) {
+        try {
+            if ($emu.Path) {
+                $pDir = Split-Path -Parent (Split-Path -Parent $emu.Path)
+                if ($pDir -and (Test-Path -LiteralPath $pDir)) { [void]$dirs.Add($pDir) }
+            }
+        } catch { }
+    }
+    foreach ($drv in @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+        foreach ($sub in @('Program Files\Microvirt\MEmu\MemuHyperv VMs','Microvirt\MEmu\MemuHyperv VMs')) {
+            $cand = Join-Path $drv.Name $sub
+            if (Test-Path -LiteralPath $cand) { [void]$dirs.Add($cand) }
+        }
+    }
+    return @($dirs)
+}
+
 function Get-BlueStacksConfigHashes {
     $map = @{}
-    foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
+    foreach ($d in @(Get-BlueStacksDataDirs)) {
         $f = Join-Path $d 'bluestacks.conf'
         if (Test-Path -LiteralPath $f) {
             try {
@@ -1443,7 +1539,7 @@ function Get-ImGuiSuspects {
 }
 
 
-$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot|injector|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|xenos|reclass|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff|stream[\s_-]?mode)'
+$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot|inject[eo]r|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|xenos|reclass|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff|stream[\s_-]?mode)'
 $ProxyDllNameRegex   = '(?i)^(version|d3d11|dxgi|winmm|opengl32|hid|dinput8|dbghelp|wsock32|msimg32)\.dll$'
 
 # Canonical Windows system binary paths - if any of these runs or is deleted from a DIFFERENT path, it is CRITICAL (RED)
@@ -1837,7 +1933,7 @@ function Get-SuspiciousPanelProcs {
                 }
             }
             # Fake/renamed cheat pretending to be a popular app (chrome/discord/spotify/hd-player) from user/temp folder without valid signature
-            if ($p.ProcessName -match $PopularAppMasqRegex -and $pPath -match '(?i)(\Downloads\|\Desktop\|\Temp\|\Public\|^[D-Z]:\[^\]+\.exe$)' -and (Test-Path -LiteralPath $pPath)) {
+            if ($p.ProcessName -match $PopularAppMasqRegex -and $pPath -match '(?i)(\\Downloads\\|\\Desktop\\|\\Temp\\|\\Public\\|^[D-Z]:\\[^\\]+\.exe$)' -and (Test-Path -LiteralPath $pPath)) {
                 $appSig = Get-DllSignature $pPath
                 if (-not $appSig.Valid) {
                     $out += [pscustomobject]@{
@@ -2604,14 +2700,8 @@ try {
 # ---------------------------------------------------------------
 Write-Host ("  " + [char]0x2022 + " Checking BlueStacks 4/5 & LDPlayer configurations...") -ForegroundColor Gray
 
-# BlueStacks 5 / MSI 5 / BlueStacks 4 config paths
-$bsDirs = @(
-    'C:\ProgramData\BlueStacks_nxt',
-    'C:\ProgramData\BlueStacks_msi5',
-    'C:\ProgramData\BlueStacks_nxt_cn',
-    'C:\ProgramData\BlueStacks',
-    'C:\ProgramData\BlueStacks_msi2'
-)
+# BlueStacks 5 / MSI 5 / BlueStacks 4 config paths (Registry + all drives dynamic discovery)
+$bsDirs = @(Get-BlueStacksDataDirs)
 foreach ($dir in $bsDirs) {
     $conf = Join-Path $dir 'bluestacks.conf'
     if (Test-Path -LiteralPath $conf) {
@@ -2633,7 +2723,7 @@ foreach ($dir in $bsDirs) {
 }
 
 # LDPlayer config check (Root / ADB)
-$ldRoots = @('C:\LDPlayer', 'C:\Program Files\LDPlayer', 'D:\LDPlayer', 'E:\LDPlayer')
+$ldRoots = @(Get-LDPlayerRoots)
 foreach ($ldRoot in $ldRoots) {
     if (-not (Test-Path -LiteralPath $ldRoot)) { continue }
     $ldConfigs = @(Get-ChildItem -Path $ldRoot -Filter 'leidian*.config' -Recurse -ErrorAction SilentlyContinue)
@@ -2650,7 +2740,7 @@ foreach ($ldRoot in $ldRoots) {
 
 
 # MEmu config check (Root / ADB)
-$memuRoots = @('C:\Program Files\Microvirt\MEmu\MemuHyperv VMs', 'D:\Program Files\Microvirt\MEmu\MemuHyperv VMs', 'D:\Microvirt\MEmu\MemuHyperv VMs')
+$memuRoots = @(Get-MEmuRoots)
 foreach ($mRoot in $memuRoots) {
     if (-not (Test-Path -LiteralPath $mRoot)) { continue }
     $memuConfigs = @(Get-ChildItem -Path $mRoot -Filter '*.memu' -Recurse -ErrorAction SilentlyContinue)
@@ -2713,7 +2803,7 @@ $ahk = @($procs | Where-Object {
 })
 if ($ahk.Count -gt 0) { Add-Finding 'Macro' "AutoHotkey running ($($ahk.Count) instance(s))" $W.AutoHotkey }
 Set-CheckStatus 'Macro' 'Ran'
-Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or (Test-Path 'C:\LDPlayer')) { 'Ran' } else { 'Skipped' })
+Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or $ldRoots.Count -gt 0 -or $memuRoots.Count -gt 0) { 'Ran' } else { 'Skipped' })
 
 $preOverlays = @()
 try {
