@@ -1,6 +1,6 @@
 # UN-PC-Check (`UN_AntiCheat.ps1`)
 
-**Unknown Family** (আমাদের Free Fire Discord কমিউনিটি)-র জন্য মূলত বানানো একটি open-source PC চেক টুল (v4.9.6)। Unknown Family এটি maintain করে, তবে চাইলে যে কেউ ব্যবহার করতে পারেন। ম্যাচ চলার সময় মডারেটর Discord screen share-এ ফলাফল দেখে যাচাই করতে পারেন।
+**Unknown Family** (আমাদের Free Fire Discord কমিউনিটি)-র জন্য মূলত বানানো একটি open-source PC চেক টুল (v5.0)। Unknown Family এটি maintain করে, তবে চাইলে যে কেউ ব্যবহার করতে পারেন। ম্যাচ চলার সময় মডারেটর Discord screen share-এ ফলাফল দেখে যাচাই করতে পারেন।
 
 **সাপোর্টেড ইমুলেটর:** BlueStacks 4/5, MSI App Player, LDPlayer (`dnplayer`, `LdVBoxHeadless`, `Ld9BoxHeadless`), MEmu, SmartGaGa
 
@@ -8,7 +8,6 @@
 
 
 https://github.com/user-attachments/assets/9ddb5aa8-3361-46e6-8597-69e2c4ba823d
-
 
 ## রান করার আগে AI দিয়ে যাচাই করুন
 
@@ -19,7 +18,7 @@ https://github.com/user-attachments/assets/9ddb5aa8-3361-46e6-8597-69e2c4ba823d
 * **[Ask Gemini](https://gemini.google.com/app)** (নিচের লেখাটি কপি করে পেস্ট করুন)
 
 ```text
-Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=5.1-1f1c883 - Reply in simple Bangla. First, start with a clear 2-4 line summary at the very top stating whether it is safe to run, whether it harms my privacy or sends any data outside my PC, and whether it modifies any files or game memory. After that short summary, explain in detail what it checks, which checks are disabled, and answer any questions I have about it.
+Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=5.0 - Reply in simple Bangla. First, start with a clear 2-4 line summary at the very top stating whether it is safe to run, whether it harms my privacy or sends any data outside my PC, and whether it modifies any files or game memory. After that short summary, explain in detail what it checks, which checks are disabled, and answer any questions I have about it.
 ```
 
 AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`](https://github.com/mahadidev/UN-PC-Check/blob/main/UN_AntiCheat.ps1) ফাইলের পুরো কোড কপি করে পেস্ট করুন। মনে রাখবেন, AI-ও ভুল করতে পারে। সন্দেহ হলে রান না করে মডারেটরকে জানান।
@@ -28,6 +27,8 @@ AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`
 
 ## কী কী চেক করে
 
+- **48-Hour Deleted File & History Forensics:** গত ৪৮ ঘণ্টার মধ্যে ডিলিট করা সন্দেহজনক `.exe`/`.dll`/`.sys`/`.apk`/আর্কাইভ ফাইল (BAM, Recycle Bin, NTFS USN Journal, Prefetch ও Recent শর্টকাট) — সাধারণ ডিলিটেড ফাইল `WARNING (YELLOW)` এবং নিশ্চিত চিট/ভুয়া সিস্টেম ফাইল `CRITICAL (RED)`।
+- **Fake / Masqueraded System Binaries ও Proxy DLLs:** ভুল পাথে চলা বা ডিলিট করা ভুয়া Windows ফাইল (`explorer.exe`, `svchost.exe`, `cmd.exe` ইত্যাদি) এবং ইমুলেটর/ইউজার ফোল্ডারে থাকা unsigned proxy DLL (`version.dll`, `d3d11.dll`, `dxgi.dll` ইত্যাদি)।
 - **Memory & Thread Handles:** অন্য কোনো প্রোগ্রাম ইমুলেটরে `VM_READ`, `VM_WRITE`, `CREATE_THREAD`, বা `DUP_HANDLE` খুলেছে কি না (Valid Digital Signature অনুযায়ী যাচাই)।
 - **Injected / Proxy DLLs ও Unsigned Panels:** ইমুলেটরের ভেতরে সন্দেহজনক বা unsigned DLL এবং যেকোনো ড্রাইভ/ফোল্ডার থেকে চলা সন্দেহজনক unsigned প্যানেল।
 - **Overlays, ImGui ও Capture-Hidden Windows:** unsigned click-through overlay, ImGui চিট মেনু এবং স্ক্রিন-শেয়ারে লুকানো (`WDA_EXCLUDEFROMCAPTURE`) উইন্ডো।
