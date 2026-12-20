@@ -280,42 +280,19 @@ function Write-UnMissionNotice([switch]$ShowOfflineBadge) {
     Write-Host (' ' + (([string]([char]0x2500)) * 76)) -ForegroundColor DarkGray
 }
 
-function Show-IntroAnimation {
-    $frames = @(
-        @{ B = 'DarkGray'; S = 'DarkGray'; F = 'DarkGray'; T = 'DarkGray'; D = 110 },
-        @{ B = 'Gray';     S = 'DarkGray'; F = 'DarkGray'; T = 'Gray';     D = 130 },
-        @{ B = 'White';    S = 'DarkGray'; F = 'Gray';     T = 'White';    D = 420 }
-    )
-    foreach ($fr in $frames) {
-        Clear-Host
-        Write-Host "`n`n"
-        Write-UnLogoFrame $fr.B $fr.S $fr.F $fr.T
-        Start-Sleep -Milliseconds $fr.D
-    }
+$script:HeaderPinned    = $false
+$script:HeaderBottomRow = 0
 
-    # Sleek white block loading bar
-    Write-Host ''
-    Write-Host '                        ' -NoNewline
-    $blk = [char]0x2588
-    for ($i = 1; $i -le 26; $i++) {
-        Write-Host $blk -NoNewline -ForegroundColor White
-        Start-Sleep -Milliseconds 14
-    }
-    Write-Host '  READY' -ForegroundColor Green
-    Start-Sleep -Milliseconds 200
-
-    # Smooth fade-out
-    foreach ($fo in @(@{ B='Gray'; S='DarkGray'; F='DarkGray'; T='Gray'; D=85 }, @{ B='DarkGray'; S='DarkGray'; F='DarkGray'; T='DarkGray'; D=85 })) {
-        Clear-Host
-        Write-Host "`n`n"
-        Write-UnLogoFrame $fo.B $fo.S $fo.F $fo.T
-        Start-Sleep -Milliseconds $fo.D
-    }
+function Initialize-PinnedHeader {
+    Clear-Host
+    Write-UnLogoFrame 'White' 'DarkGray' 'Gray' 'White'
+    Write-UnMissionNotice
+    $script:HeaderPinned = $true
+    try { $script:HeaderBottomRow = [Console]::CursorTop } catch { $script:HeaderBottomRow = 0 }
 }
 
-try { Show-IntroAnimation } catch { }
-
-Clear-Host
+Initialize-PinnedHeader
+Write-Host ('  ' + [char]0x2022 + ' Initializing offline audit engine...') -ForegroundColor DarkGray
 
 # ---------------------------------------------------------------
 # 1. NATIVE HELPERS (Embedded C# - Handles, Overlays, Drivers)
@@ -599,11 +576,8 @@ public static class AcNative
 
 [void][AcNative]::DisableQuickEdit()
 if ([AcNative]::IsQuickEditEnabled()) {
-    Write-Host "[!] Could not disable QuickEdit. Do NOT click inside this window during the match." -ForegroundColor Yellow
-} else {
-    Write-Host "[+] QuickEdit disabled: clicking inside this window will not pause the script." -ForegroundColor Green
+    Write-Host "  [!] Could not disable QuickEdit. Do NOT click inside this window during the match." -ForegroundColor Yellow
 }
-Write-Host ""
 
 # ---------------------------------------------------------------
 # 2. STATE, TIMELINE + UTILITY FUNCTIONS
@@ -742,11 +716,33 @@ function Show-BrandBanner {
     Write-UnMissionNotice
 }
 
+function Clear-BelowHeader {
+    if (-not $script:HeaderPinned) {
+        Initialize-PinnedHeader
+        return
+    }
+    try {
+        $raw = $Host.UI.RawUI
+        $bufW = $raw.BufferSize.Width
+        $bufH = $raw.BufferSize.Height
+        $startY = [Math]::Max(0, [Math]::Min($script:HeaderBottomRow, $bufH - 1))
+        $endY = [Math]::Min($bufH - 1, [Math]::Max([Console]::CursorTop + 2, $raw.WindowPosition.Y + $raw.WindowSize.Height))
+        if ($endY -ge $startY -and $bufW -gt 0) {
+            $rect = New-Object System.Management.Automation.Host.Rectangle(0, $startY, ($bufW - 1), $endY)
+            $cell = New-Object System.Management.Automation.Host.BufferCell(' ', $raw.ForegroundColor, $raw.BackgroundColor, [System.Management.Automation.Host.BufferCellType]::Complete)
+            $raw.SetBufferContents($rect, $cell)
+        }
+        [Console]::SetCursorPosition(0, $startY)
+        try { [Console]::SetWindowPosition(0, 0) } catch { }
+    } catch {
+        Initialize-PinnedHeader
+    }
+}
+
 function Show-Header([string]$Title) {
     $tl = [char]0x250C; $tr = [char]0x2510; $bl = [char]0x2514; $br = [char]0x2518
     $hz = [string]([char]0x2500); $vt = [string]([char]0x2502); $dot = [char]0x00B7
-    Clear-Host
-    Show-BrandBanner
+    Clear-BelowHeader
     $leftTxt  = "  $Title"
     $rightTxt = "SESSION #$sessionCode  $dot  $(Get-Now)  "
     $gapLen   = [Math]::Max(2, (74 - $leftTxt.Length - $rightTxt.Length))
@@ -3302,7 +3298,6 @@ function Invoke-PostMatchRecheck {
 }
 
 function Show-PostMatchReport($Integrity) {
-    Clear-Host
     Show-Header 'POST-MATCH AUDIT REPORT'
     Write-Section '1. SESSION VERIFICATION'
     Write-Host ("  Session code : #$sessionCode   (must match the pre-match scan)") -ForegroundColor White
