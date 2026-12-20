@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.9 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
+ UN_AntiCheat.ps1  (v4.9.3 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -84,7 +84,7 @@ $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|
 # Path-less fallback restricted ONLY to protected Windows kernel/system processes
 $TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|svchost|MsMpEng|MpDefenderCoreService|DefenderSessionHelper|NisSrv|vmmem.*)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
-$TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Bitsum LLC|Bitsum Technologies|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$)'
+$TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Bitsum[^,\"\)]*|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$)'
 
 # ---------------------------------------------------------------
 # ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
@@ -99,7 +99,7 @@ $AllowedApps = @(
     @{ Name='MSI Center';     Signer='MICRO-STAR INTERNATIONAL'; PathRegex='^C:\\Program Files( \(x86\))?\\MSI\\' },
     @{ Name='LDPlayer';       Signer='(XuanZhi|LDPlayer)';   PathRegex='LDPlayer' },
     @{ Name='MEmu';           Signer='Microvirt';            PathRegex='Microvirt' },
-    @{ Name='Spotify';        Signer='Spotify AB';           PathRegex='\\AppData\\Roaming\\Spotify\\' },
+    @{ Name='Spotify';        Signer='Spotify';              PathRegex='\\AppData\\Roaming\\Spotify\\' },
     @{ Name='Spotify Store';  Signer='(Microsoft|Windows Store|9E3C2D6E)'; PathRegex='^C:\\Program Files\\WindowsApps\\SpotifyAB' },
     @{ Name='Medal';          Signer='(Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b)'; PathRegex='\\AppData\\Local\\Medal\\' },
     @{ Name='Process Lasso';  Signer='Bitsum';               PathRegex='^C:\\Program Files\\Process Lasso\\' },
@@ -259,7 +259,7 @@ Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ 
 Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
 Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
 Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9.3  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
 Write-Host ('=' * 80) -ForegroundColor Red
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -442,7 +442,8 @@ public static class AcNative
         EnumWindows(delegate (IntPtr h, IntPtr l)
         {
             uint a;
-            if (IsWindowVisible(h) && GetWindowDisplayAffinity(h, out a) && a != 0)
+            // Check ALL top-level windows (visible OR hidden/minimized) so toggled-off Stream Mode menus are caught!
+            if (GetWindowDisplayAffinity(h, out a) && a != 0)
             {
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
@@ -520,7 +521,7 @@ public static class AcNative
         var sb = new StringBuilder(256);
         EnumWindows(delegate (IntPtr h, IntPtr l)
         {
-            if (!IsWindowVisible(h)) return true;
+            // Check both visible and hidden/toggled-off ImGui windows
             sb.Clear();
             if (GetClassNameW(h, sb, sb.Capacity) > 0)
             {
@@ -685,7 +686,7 @@ function Show-BrandBanner {
     Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
     Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
     Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
+    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9.3  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
     Write-Host ('=' * 80) -ForegroundColor Red
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
@@ -881,19 +882,22 @@ function Get-CaptureHiddenSuspects {
         $op = Get-Process -Id $hPid -ErrorAction SilentlyContinue
         if (-not $op) { continue }
         $opPath = $null; try { $opPath = $op.Path } catch { }
+        $isUnsigned = $false
         $sigTxt = 'unknown'
         if ($opPath) {
             $sig = Get-DllSignature $opPath
-            if ($sig.Valid -and ($sig.Signer -match $TrustedSignerRegex)) { continue }
+            # Only auto-ignore validly Microsoft-signed core Windows binaries inside C:\Windows            if ($sig.Valid -and ($sig.Signer -match '(?i)Microsoft') -and ($opPath -match '(?i)^[A-Z]:\\Windows\\')) { continue }
+            $isUnsigned = (-not $sig.Valid)
             $sigTxt = if ($sig.Valid) { "signed: $($sig.Signer)" } else { "unsigned ($($sig.Status))" }
         }
         $start = 0; try { $start = $op.StartTime.Ticks } catch { }
         $out += [pscustomobject]@{
-            Key    = "caphide:$($op.ProcessName):$($op.Id):$start"
-            Name   = $op.ProcessName
-            ProcId = $op.Id
-            Path   = $opPath
-            Detail = "Window hidden from screen capture (WDA_EXCLUDEFROMCAPTURE): '$($op.ProcessName)' (PID $($op.Id)) [$sigTxt] $(Hide-User $opPath)"
+            Key      = "caphide:$($op.ProcessName):$($op.Id):$start"
+            Name     = $op.ProcessName
+            ProcId   = $op.Id
+            Path     = $opPath
+            Unsigned = $isUnsigned
+            Detail   = "Stream-Mode / Capture-Hidden window (WDA_EXCLUDEFROMCAPTURE / WDA_MONITOR): '$($op.ProcessName)' (PID $($op.Id)) [$sigTxt] $(Hide-User $opPath)"
         }
     }
     return $out
@@ -1181,6 +1185,8 @@ function Get-ChildProcessSuspects {
             if ($parent.Name -notmatch '(?i)^(Discord|chrome|Spotify)\.exe$') { continue }
             $cp = [string]$p.ExecutablePath
             if (-not $cp) { continue }
+            # Ignore an allowed app spawning its own worker/renderer process with the exact same signed binary
+            if ($parent.ExecutablePath -and ($cp -ieq [string]$parent.ExecutablePath) -and (Get-DllSignature $cp).Valid) { continue }
             $base = [System.IO.Path]::GetFileNameWithoutExtension([string]$p.Name)
             if (-not (Test-AppAllowed $base $cp)) {
                 $hits += "$($parent.Name) spawned non-allowed child: $($p.Name) (PID $($p.ProcessId)) | $(Hide-User $cp)"
@@ -1312,6 +1318,74 @@ function Get-ImGuiSuspects {
             Path     = $opPath
             Unsigned = $isUnsigned
             Detail   = "ImGui window detected (common cheat menu framework): '$($op.ProcessName)' (PID $($op.Id)) [$sigTxt] $(Hide-User $opPath)"
+        }
+    }
+    return $out
+}
+
+
+$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot|injector|modmenu|ffpanel|external[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|xenos|reclass|gameguardian)'
+
+function Get-SuspiciousPanelProcs {
+    $out = @()
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($p.Id -eq $PID -or $p.Id -le 4) { continue }
+        $pPath = $null; try { $pPath = $p.Path } catch { }
+        $title = ''; try { $title = [string]$p.MainWindowTitle } catch { }
+        $meta = $p.ProcessName + ' ' + $title
+        if ($pPath -and (Test-Path -LiteralPath $pPath)) {
+            try {
+                $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($pPath)
+                $meta += ' ' + [string]$vi.OriginalFilename + ' ' + [string]$vi.ProductName + ' ' + [string]$vi.FileDescription
+            } catch { }
+        }
+        $start = 0; try { $start = $p.StartTime.Ticks } catch { }
+        # 1. Explicit cheat/panel keyword match (name, title, or FileVersionInfo - catches renamed panels)
+        if ($meta -match $CheatPanelNameRegex -and $p.ProcessName -notmatch '(?i)^(chrome|msedge|firefox|opera|brave|powershell|pwsh|WindowsTerminal|conhost|UN_AntiCheat)$') {
+            $out += [pscustomobject]@{
+                Key    = "panelkw:$($p.ProcessName):$($p.Id):$start"
+                Name   = $p.ProcessName
+                ProcId = $p.Id
+                Path   = $pPath
+                Level  = 'CRITICAL'
+                Points = 60
+                Detail = "Known cheat/panel signature matched ('$($Matches[0])'): '$($p.ProcessName).exe' (PID $($p.Id)) [$(Hide-User $pPath)]"
+            }
+            continue
+        }
+        # 2. Path-agnostic check: ANY unsigned, tampered, or self-deleted executable on ANY drive/folder (except core C:\Windows\, WindowsApps, or known CEF)
+        if ($pPath -and ($pPath -notmatch $KnownUnsignedCefRegex)) {
+            if ($TrustWindowsApps -and (Test-WindowsAppsPath $pPath)) { continue }
+            $inCoreWin = ($pPath -match '(?i)^[A-Z]:\\Windows\\' -and $pPath -notmatch '(?i)^[A-Z]:\\Windows\\Temp\\')
+            if ($inCoreWin) { continue }
+            if (-not (Test-Path -LiteralPath $pPath)) {
+                $out += [pscustomobject]@{
+                    Key    = "missingexe:$($p.ProcessName):$($p.Id):$start"
+                    Name   = $p.ProcessName
+                    ProcId = $p.Id
+                    Path   = $pPath
+                    Level  = 'CRITICAL'
+                    Points = 60
+                    Detail = "Running process EXE missing on disk (self-deleted/packed): '$($p.ProcessName).exe' (PID $($p.Id)) [$(Hide-User $pPath)]"
+                }
+                continue
+            }
+            $sig = Get-DllSignature $pPath
+            if (-not $sig.Valid) {
+                $isTampered = ($sig.Status -eq 'HashMismatch')
+                $lvl = if ($isTampered) { 'CRITICAL' } else { 'WARNING' }
+                $pts = if ($isTampered) { 60 } else { 30 }
+                $why = if ($isTampered) { 'Modified/tampered binary (HashMismatch)' } else { 'Unsigned process running (any path)' }
+                $out += [pscustomobject]@{
+                    Key    = "unsignedany:$($p.ProcessName):$($p.Id):$start"
+                    Name   = $p.ProcessName
+                    ProcId = $p.Id
+                    Path   = $pPath
+                    Level  = $lvl
+                    Points = $pts
+                    Detail = "${why}: '$($p.ProcessName).exe' (PID $($p.Id)) [$($sig.Status)] [$(Hide-User $pPath)]"
+                }
+            }
         }
     }
     return $out
@@ -1838,11 +1912,16 @@ Show-Header 'LIVE SCAN STARTED'
 
 Select-ScanMode
 
-Write-Host "[*] Checking display setup..." -ForegroundColor Cyan
-try {
-    Wait-SingleDesktop
-    Set-CheckStatus 'Display' 'Ran'
-} catch { Set-CheckStatus 'Display' 'Failed' }
+if ($script:AllowlistMode) {
+    Write-Host "[*] Checking display setup (HARD MODE)..." -ForegroundColor Cyan
+    try {
+        Wait-SingleDesktop
+        Set-CheckStatus 'Display' 'Ran'
+    } catch { Set-CheckStatus 'Display' 'Failed' }
+} else {
+    $script:MonitorCheckSkipped = $true
+    Set-CheckStatus 'Display' 'Skipped'
+}
 
 if ($script:AllowlistMode) {
     try {
@@ -2070,7 +2149,7 @@ try {
 $preCapHide = @()
 try {
     $preCapHide = @(Get-CaptureHiddenSuspects)
-    foreach ($s in $preCapHide) { Add-Finding 'CaptureHidden' $s.Detail 25 -Level 'WARNING' }
+    foreach ($s in $preCapHide) { $cPts = if ($s.Unsigned) { 60 } else { 25 }; $cLvl = if ($s.Unsigned) { 'CRITICAL' } else { 'WARNING' }; Add-Finding 'CaptureHidden' $s.Detail $cPts -Level $cLvl }
     Set-CheckStatus 'CaptureHidden' 'Ran'
 } catch { Set-CheckStatus 'CaptureHidden' 'Failed' }
 
@@ -2167,6 +2246,13 @@ try {
     Set-CheckStatus 'SelfIntegrity' 'Ran'
 } catch { Set-CheckStatus 'SelfIntegrity' 'Failed' }
 
+$prePanels = @()
+try {
+    $prePanels = @(Get-SuspiciousPanelProcs)
+    foreach ($s in $prePanels) { Add-Finding 'PanelProcess' $s.Detail $s.Points -Level $s.Level }
+    Set-CheckStatus 'PanelProcess' 'Ran'
+} catch { Set-CheckStatus 'PanelProcess' 'Failed' }
+
 
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
@@ -2212,6 +2298,7 @@ $checks = [ordered]@{
     ImGui             = 'ImGui cheat-menu windows'
     MobileLink        = 'USB Android ADB phone / LAN remote ADB links'
     SelfIntegrity     = 'Scanner & Emulator anti-tamper / debugger check'
+    PanelProcess      = 'Cheat/Panel processes & unsigned EXEs (any path)'
 }
 
 function Write-ChecksRanTable {
@@ -2287,15 +2374,17 @@ function Invoke-WatchdogScan {
     $script:EmuPids  = $curPids
     $script:EmuState = if ($emuNow) { "RUNNING ($($script:ActiveEmuName))" } else { 'NOT RUNNING' }
 
-    # 1b. Monitor switched back to extended mid-match
-    try {
-        $dNow = Get-DisplayInfo
-        if ($dNow.Desktops -gt 1 -and (-not $alerted.ContainsKey('display:extended'))) {
-            $alerted['display:extended'] = $true
-            $stub = [pscustomobject]@{ Name = 'Display'; ProcId = 0; Path = $null; Detail = "$($dNow.Desktops) extended displays active mid-match!" }
-            Invoke-CheatAlert $stub 'Display switched to EXTENDED mid-match' 'Display'
-        }
-    } catch { }
+    # 1b. Monitor switched back to extended mid-match (HARD MODE only)
+    if ($script:AllowlistMode) {
+        try {
+            $dNow = Get-DisplayInfo
+            if ($dNow.Desktops -gt 1 -and (-not $alerted.ContainsKey('display:extended'))) {
+                $alerted['display:extended'] = $true
+                $stub = [pscustomobject]@{ Name = 'Display'; ProcId = 0; Path = $null; Detail = "$($dNow.Desktops) extended displays active mid-match!" }
+                Invoke-CheatAlert $stub 'Display switched to EXTENDED mid-match' 'Display'
+            }
+        } catch { }
+    }
 
     # 2. Newly loaded Kernel Drivers mid-match (BYOVD / Unsigned)
     foreach ($s in @(Get-KernelDriverSuspects)) {
@@ -2354,13 +2443,17 @@ function Invoke-WatchdogScan {
         Invoke-CheatAlert $s 'Unsigned overlay window detected mid-match' 'Overlay'
     }
 
-    # 7. New capture-hidden windows (REVIEW)
+    # 7. New capture-hidden / Stream-Mode windows (unsigned -> CRITICAL alert, signed -> REVIEW)
     foreach ($s in @(Get-CaptureHiddenSuspects)) {
         if ($alerted.ContainsKey($s.Key)) { continue }
         $alerted[$s.Key] = $true
-        Add-Timeline 'WARNING' 'CaptureHidden' "$($s.Detail)  [mid-match REVIEW]"
-        Write-Host ''
-        Write-Badge 'WARNING' "Capture-hidden window detected mid-match (REVIEW): $($s.Detail)"
+        if ($s.Unsigned) {
+            Invoke-CheatAlert $s 'Unsigned Stream-Mode / Capture-Hidden window detected mid-match' 'CaptureHidden'
+        } else {
+            Add-Timeline 'WARNING' 'CaptureHidden' "$($s.Detail)  [mid-match REVIEW]"
+            Write-Host ''
+            Write-Badge 'WARNING' "Capture-hidden window detected mid-match (REVIEW): $($s.Detail)"
+        }
     }
 
     # 8. Active ADB re-enabled mid-match (adb.exe / HD-Adb.exe / ports 5037 & 5555)
@@ -2393,6 +2486,19 @@ function Invoke-WatchdogScan {
         $alerted[$key] = $true
         $stub = [pscustomobject]@{ Name = 'MobileLink'; ProcId = 0; Path = $null; Detail = $mHit }
         Invoke-CheatAlert $stub 'USB ADB phone or LAN remote ADB link detected mid-match' 'MobileLink'
+    }
+
+    # 12. Cheat/Panel process or unsigned user-folder EXE launched mid-match
+    foreach ($s in @(Get-SuspiciousPanelProcs)) {
+        if ($alerted.ContainsKey($s.Key)) { continue }
+        $alerted[$s.Key] = $true
+        if ($s.Level -eq 'CRITICAL') {
+            Invoke-CheatAlert $s 'Cheat/Panel process detected mid-match' 'PanelProcess'
+        } else {
+            Add-Timeline 'WARNING' 'PanelProcess' "$($s.Detail)  [mid-match REVIEW]"
+            Write-Host ''
+            Write-Badge 'WARNING' "Unsigned user-folder EXE launched mid-match (REVIEW): $($s.Detail)"
+        }
     }
 }
 
@@ -2514,7 +2620,7 @@ $alerted = @{}
 foreach ($s in ($preHandles + $preOverlays + $preDll + $preDrivers + $preCapHide)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
 foreach ($p in $ahk) { try { $alerted["ahk:$($p.Id):$($p.StartTime.Ticks)"] = $true } catch { } }
 foreach ($adbHit in $preAdb) { if ($adbHit) { $alerted["adb:$adbHit"] = $true } }
-foreach ($s in ($preImGui + $preSelfInt)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
+foreach ($s in ($preImGui + $preSelfInt + $prePanels)) { if ($s -and $s.Key) { $alerted[$s.Key] = $true } }
 foreach ($mHit in $preMobileLink) { if ($mHit) { $alerted["mob:$mHit"] = $true } }
 
 $initEmus           = @(Get-RunningEmulators)
