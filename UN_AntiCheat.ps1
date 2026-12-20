@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.9.3 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
+ UN_AntiCheat.ps1  (v4.9.5 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -192,60 +192,65 @@ if ($Host.Name -ne 'ConsoleHost') {
 $script:ScriptStartTime = Get-Date
 try { (Get-Process -Id $PID -ErrorAction Stop).PriorityClass = 'BelowNormal' } catch { }
 
-# Smooth startup intro animation (pure PowerShell, works on PS 5.1 & Windows Terminal)
+# Premium bold white startup intro animation (pure ASCII, works on PS 5.1 & Windows Terminal)
 function Show-IntroAnimation {
-    $bar = '=' * 80
-    $a1  = ' _   _ _   _ _  ___   _  _____        ___   _   _____ _    __  __ ___ _  __   __'
-    $a2  = '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ _| | \ \ / /'
-    $a3  = '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / '
-    $a4  = '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  '
-    $a5  = ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  '
-    $sub = '            [   W E L C O M E   T O   U N K N O W N   A N T I - C H E A T   ]   '
+    $top = ' +============================================================================+'
+    $pad = ' |                                                                            |'
+    $a1  = ' |       ##   ##  ##   ##  ##  ##  ##   ##   #####   ##     ##  ##   ##       |'
+    $a2  = ' |       ##   ##  ###  ##  ## ##   ###  ##  ##   ##  ##     ##  ###  ##       |'
+    $a3  = ' |       ##   ##  #### ##  ####    #### ##  ##   ##  ##  #  ##  #### ##       |'
+    $a4  = ' |       ##   ##  ## ####  ## ##   ## ####  ##   ##  ## ### ##  ## ####       |'
+    $a5  = ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |'
+    $sub = ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |'
 
-    # Hacker-style red-to-white fade-in
+    # Clean monochrome fade-in (DarkGray -> Gray -> Pure White)
     $frames = @(
-        @{ Border = 'DarkGray'; Art = 'DarkRed';  Delay = 120 },
-        @{ Border = 'DarkRed';  Art = 'Red';      Delay = 140 },
-        @{ Border = 'Red';      Art = 'White';    Delay = 480 }
+        @{ Border = 'DarkGray'; Art = 'DarkGray'; Delay = 110 },
+        @{ Border = 'Gray';     Art = 'Gray';     Delay = 130 },
+        @{ Border = 'White';    Art = 'White';    Delay = 420 }
     )
     foreach ($fr in $frames) {
         Clear-Host
         Write-Host "`n`n"
-        Write-Host $bar -ForegroundColor $fr.Border
+        Write-Host $top -ForegroundColor $fr.Border
+        Write-Host $pad -ForegroundColor $fr.Border
         Write-Host $a1  -ForegroundColor $fr.Art
         Write-Host $a2  -ForegroundColor $fr.Art
         Write-Host $a3  -ForegroundColor $fr.Art
         Write-Host $a4  -ForegroundColor $fr.Art
         Write-Host $a5  -ForegroundColor $fr.Art
-        Write-Host ''
+        Write-Host $pad -ForegroundColor $fr.Border
         Write-Host $sub -ForegroundColor $fr.Border
-        Write-Host $bar -ForegroundColor $fr.Border
+        Write-Host $pad -ForegroundColor $fr.Border
+        Write-Host $top -ForegroundColor $fr.Border
         Start-Sleep -Milliseconds $fr.Delay
     }
 
-    # Loading sweep
+    # Clean white loading sweep
     Write-Host ''
-    Write-Host '                        [' -NoNewline -ForegroundColor Red
+    Write-Host '                        [' -NoNewline -ForegroundColor Gray
     for ($i = 1; $i -le 26; $i++) {
         Write-Host '#' -NoNewline -ForegroundColor White
-        Start-Sleep -Milliseconds 16
+        Start-Sleep -Milliseconds 14
     }
     Write-Host ']  READY' -ForegroundColor Green
-    Start-Sleep -Milliseconds 220
+    Start-Sleep -Milliseconds 200
 
     # Smooth fade-out
-    foreach ($fo in @(@{ B='Red'; A='Gray'; D=100 }, @{ B='DarkRed'; A='DarkRed'; D=100 }, @{ B='DarkGray'; A='Black'; D=80 })) {
+    foreach ($fo in @(@{ B='Gray'; A='Gray'; D=90 }, @{ B='DarkGray'; A='DarkGray'; D=90 })) {
         Clear-Host
         Write-Host "`n`n"
-        Write-Host $bar -ForegroundColor $fo.B
+        Write-Host $top -ForegroundColor $fo.B
+        Write-Host $pad -ForegroundColor $fo.B
         Write-Host $a1  -ForegroundColor $fo.A
         Write-Host $a2  -ForegroundColor $fo.A
         Write-Host $a3  -ForegroundColor $fo.A
         Write-Host $a4  -ForegroundColor $fo.A
         Write-Host $a5  -ForegroundColor $fo.A
-        Write-Host ''
+        Write-Host $pad -ForegroundColor $fo.B
         Write-Host $sub -ForegroundColor $fo.B
-        Write-Host $bar -ForegroundColor $fo.B
+        Write-Host $pad -ForegroundColor $fo.B
+        Write-Host $top -ForegroundColor $fo.B
         Start-Sleep -Milliseconds $fo.D
     }
 }
@@ -253,19 +258,23 @@ function Show-IntroAnimation {
 try { Show-IntroAnimation } catch { }
 
 Clear-Host
-Write-Host ('=' * 80) -ForegroundColor Red
-Write-Host ' _   _ _   _ _  ___   _  _____        ___   _   _____ _    __  __ ___ _  __   __' -ForegroundColor White
-Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ _| | \ \ / /' -ForegroundColor White
-Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
-Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
-Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9.3  |  100% OFFLINE  |  READ-ONLY AUDIT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-Write-Host ('=' * 80) -ForegroundColor Red
+Write-Host ' +============================================================================+' -ForegroundColor White
+Write-Host ' |                                                                            |' -ForegroundColor DarkGray
+Write-Host ' |       ##   ##  ##   ##  ##  ##  ##   ##   #####   ##     ##  ##   ##       |' -ForegroundColor White
+Write-Host ' |       ##   ##  ###  ##  ## ##   ###  ##  ##   ##  ##     ##  ###  ##       |' -ForegroundColor White
+Write-Host ' |       ##   ##  #### ##  ####    #### ##  ##   ##  ##  #  ##  #### ##       |' -ForegroundColor White
+Write-Host ' |       ##   ##  ## ####  ## ##   ## ####  ##   ##  ## ### ##  ## ####       |' -ForegroundColor White
+Write-Host ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |' -ForegroundColor White
+Write-Host ' |                                                                            |' -ForegroundColor DarkGray
+Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
+Write-Host ' |                                                                            |' -ForegroundColor DarkGray
+Write-Host ' +============================================================================+' -ForegroundColor White
+Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.5   |   100% OFFLINE   |   READ-ONLY AUDIT  ').PadRight(80) -ForegroundColor Black -BackgroundColor White
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
-Write-Host ('-' * 80) -ForegroundColor DarkRed
+Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
 Write-Host ' [OFFLINE MODE] Zero data leaves your PC. All results are displayed locally.' -ForegroundColor Green
-Write-Host ('=' * 80) -ForegroundColor DarkRed
+Write-Host (' ' + ('=' * 78)) -ForegroundColor DarkGray
 Write-Host ''
 
 # ---------------------------------------------------------------
@@ -680,27 +689,28 @@ function Write-TimelineLine($e) {
 }
 
 function Show-BrandBanner {
-    Write-Host ('=' * 80) -ForegroundColor Red
-    Write-Host ' _   _ _   _ _  ___   _  _____        ___   _   _____ _    __  __ ___ _  __   __' -ForegroundColor White
-    Write-Host '| | | | \ | | |/ / \ | |/ _ \ \      / / \ | | |  ___/ \  |  \/  |_ _| | \ \ / /' -ForegroundColor White
-    Write-Host '| | | |  \| | '' /|  \| | | | \ \ /\ / /|  \| | | |_ / _ \ | |\/| || || |  \ V / ' -ForegroundColor Red
-    Write-Host '| |_| | |\  | . \| |\  | |_| |\ V  V / | |\  | |  _/ ___ \| |  | || || |___| |  ' -ForegroundColor Red
-    Write-Host ' \___/|_| \_|_|\_\_| \_|\___/  \_/\_/  |_| \_| |_|/_/   \_\_|  |_|___|_____|_|  ' -ForegroundColor DarkRed
-    Write-Host ('  [  UNKNOWN FAMILY ANTI-CHEAT v4.9.3  |  100% OFFLINE  |  LIVE TOURNAMENT  ]'.PadRight(80)) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host ('=' * 80) -ForegroundColor Red
+    Write-Host ' +============================================================================+' -ForegroundColor White
+    Write-Host ' |       ##   ##  ##   ##  ##  ##  ##   ##   #####   ##     ##  ##   ##       |' -ForegroundColor White
+    Write-Host ' |       ##   ##  ###  ##  ## ##   ###  ##  ##   ##  ##     ##  ###  ##       |' -ForegroundColor White
+    Write-Host ' |       ##   ##  #### ##  ####    #### ##  ##   ##  ##  #  ##  #### ##       |' -ForegroundColor White
+    Write-Host ' |       ##   ##  ## ####  ## ##   ## ####  ##   ##  ## ### ##  ## ####       |' -ForegroundColor White
+    Write-Host ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |' -ForegroundColor White
+    Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
+    Write-Host ' +============================================================================+' -ForegroundColor White
+    Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.5  |  100% OFFLINE  |  LIVE TOURNAMENT      ').PadRight(80) -ForegroundColor Black -BackgroundColor White
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
-    Write-Host ('-' * 80) -ForegroundColor DarkRed
+    Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
 }
 
 function Show-Header([string]$Title) {
-    $bar = '=' * 80
+    $bar = ' ' + ('=' * 78)
     Write-Host ''
     Show-BrandBanner
-    Write-Host ("  $Title").PadRight(80) -ForegroundColor White -BackgroundColor DarkRed
-    Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor Yellow
-    Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor Yellow
-    Write-Host $bar -ForegroundColor DarkRed
+    Write-Host ("  $Title").PadRight(80) -ForegroundColor Black -BackgroundColor Gray
+    Write-Host "  LOCAL TIME : $(Get-Now)" -ForegroundColor White
+    Write-Host "  >>> SESSION: #$sessionCode <<<" -ForegroundColor Black -BackgroundColor White
+    Write-Host $bar -ForegroundColor DarkGray
     Write-Host ''
 }
 
@@ -886,7 +896,8 @@ function Get-CaptureHiddenSuspects {
         $sigTxt = 'unknown'
         if ($opPath) {
             $sig = Get-DllSignature $opPath
-            # Only auto-ignore validly Microsoft-signed core Windows binaries inside C:\Windows            if ($sig.Valid -and ($sig.Signer -match '(?i)Microsoft') -and ($opPath -match '(?i)^[A-Z]:\\Windows\\')) { continue }
+            # Only auto-ignore validly Microsoft-signed core Windows binaries inside C:\Windows\
+            if ($sig.Valid -and ($sig.Signer -match '(?i)Microsoft') -and ($opPath -match '(?i)^[A-Z]:\\Windows\\')) { continue }
             $isUnsigned = (-not $sig.Valid)
             $sigTxt = if ($sig.Valid) { "signed: $($sig.Signer)" } else { "unsigned ($($sig.Status))" }
         }
@@ -918,7 +929,7 @@ function Show-RadioMenu([string]$Title, [array]$Options) {
     $selected = 0
     Write-Host ''
     Write-Host ("  $Title") -ForegroundColor White
-    Write-Host ('  ' + ('-' * 76)) -ForegroundColor DarkRed
+    Write-Host ('  ' + ('-' * 76)) -ForegroundColor DarkGray
     try {
         $startTop = [Console]::CursorTop
         $oldVis = $true; try { $oldVis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch { }
@@ -974,12 +985,12 @@ function Wait-SingleDesktop {
 
 function Select-ScanMode {
     Write-Host ''
-    Write-Host ('=' * 80) -ForegroundColor Red
+    Write-Host (' ' + ('=' * 78)) -ForegroundColor White
     Write-Host '  SELECT SCAN MODE  (Use UP/DOWN arrows, press ENTER to confirm)' -ForegroundColor White
-    Write-Host ('=' * 80) -ForegroundColor DarkRed
+    Write-Host (' ' + ('=' * 78)) -ForegroundColor DarkGray
     $idx = Show-RadioMenu 'CHOOSE MODE:' @(
-        @{ Label = 'SOFT MODE'; Desc = 'Normal tournament check (fast start, low noise)'; Color = 'Green' },
-        @{ Label = 'HARD MODE'; Desc = 'Strict Allowlist (only approved signed apps)';  Color = 'Yellow' }
+        @{ Label = 'SOFT MODE'; Desc = 'Fast & simple scan (no monitor/ADB/allowlist prompts)'; Color = 'Green' },
+        @{ Label = 'HARD MODE'; Desc = 'Strict check (Monitor + Allowlist + ADB Android scan)'; Color = 'Yellow' }
     )
     $script:AllowlistMode = ($idx -eq 1)
     $script:ModeLabel     = if ($script:AllowlistMode) { 'HARD (ALLOWLIST)' } else { 'SOFT (NORMAL)' }
@@ -1932,9 +1943,13 @@ if ($script:AllowlistMode) {
     Set-CheckStatus 'Allowlist' 'Skipped'
 }
 
-try {
-    Invoke-PreMatchAdbAudit
-} catch { Set-CheckStatus 'AndroidAdb' 'Failed' }
+if ($script:AllowlistMode) {
+    try {
+        Invoke-PreMatchAdbAudit
+    } catch { Set-CheckStatus 'AndroidAdb' 'Failed' }
+} else {
+    Set-CheckStatus 'AndroidAdb' 'Skipped'
+}
 
 $script:PreBsHashes = Get-BlueStacksConfigHashes
 
