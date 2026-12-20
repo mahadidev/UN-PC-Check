@@ -1,0 +1,57 @@
+name: Auto Update README Cache Buster
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'UN_AntiCheat.ps1'
+      - 'hard.ps1'
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update version tag in README.md
+        run: |
+          python3 - << 'EOF'
+          import os, re
+          from pathlib import Path
+
+          ps1 = Path("UN_AntiCheat.ps1").read_text(encoding="utf-8")
+          m_ver = re.search(r'v(\d+\.\d+(?:\.\d+)?)', ps1)
+          ver = m_ver.group(1) if m_ver else "latest"
+          sha = os.environ["GITHUB_SHA"][:7]
+          tag = f"{ver}-{sha}"
+
+          readme_path = Path("README.md")
+          readme = readme_path.read_text(encoding="utf-8")
+
+          pattern = re.compile(
+              r'(https://raw\.githubusercontent\.com/mahadidev/UN-PC-Check/main/(?:UN_AntiCheat|hard)\.ps1)(\?v=[^\s"\'`),]*)?'
+          )
+
+          def repl(m):
+              q = m.group(2) or ""
+              if q.startswith("?v=$("):
+                  return m.group(0)
+              return f"{m.group(1)}?v={tag}"
+
+          updated = pattern.sub(repl, readme)
+          if updated != readme:
+              readme_path.write_text(updated, encoding="utf-8")
+          EOF
+
+      - name: Commit updated README
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet README.md; then
+            git add README.md
+            git commit -m "chore: update README cache-buster [skip ci]"
+            git push
+          fi
