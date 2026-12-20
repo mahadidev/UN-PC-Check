@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.9.5 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
+ UN_AntiCheat.ps1  (v4.9.6 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -269,7 +269,7 @@ Write-Host ' |                                                                  
 Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
 Write-Host ' |                                                                            |' -ForegroundColor DarkGray
 Write-Host ' +============================================================================+' -ForegroundColor White
-Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.5   |   100% OFFLINE   |   READ-ONLY AUDIT  ').PadRight(80) -ForegroundColor Black -BackgroundColor White
+Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.6   |   100% OFFLINE   |   READ-ONLY AUDIT  ').PadRight(80) -ForegroundColor Black -BackgroundColor White
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
 Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
@@ -697,7 +697,7 @@ function Show-BrandBanner {
     Write-Host ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |' -ForegroundColor White
     Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
     Write-Host ' +============================================================================+' -ForegroundColor White
-    Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.5  |  100% OFFLINE  |  LIVE TOURNAMENT      ').PadRight(80) -ForegroundColor Black -BackgroundColor White
+    Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.6  |  100% OFFLINE  |  LIVE TOURNAMENT      ').PadRight(80) -ForegroundColor Black -BackgroundColor White
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
     Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
@@ -984,19 +984,42 @@ function Wait-SingleDesktop {
 }
 
 function Select-ScanMode {
-    Write-Host ''
-    Write-Host (' ' + ('=' * 78)) -ForegroundColor White
-    Write-Host '  SELECT SCAN MODE  (Use UP/DOWN arrows, press ENTER to confirm)' -ForegroundColor White
-    Write-Host (' ' + ('=' * 78)) -ForegroundColor DarkGray
-    $idx = Show-RadioMenu 'CHOOSE MODE:' @(
-        @{ Label = 'SOFT MODE'; Desc = 'Fast & simple scan (no monitor/ADB/allowlist prompts)'; Color = 'Green' },
-        @{ Label = 'HARD MODE'; Desc = 'Strict check (Monitor + Allowlist + ADB Android scan)'; Color = 'Yellow' }
-    )
-    $script:AllowlistMode = ($idx -eq 1)
-    $script:ModeLabel     = if ($script:AllowlistMode) { 'HARD (ALLOWLIST)' } else { 'SOFT (NORMAL)' }
+    $forced = ''
+    $vForce = Get-Variable -Name UN_ForceMode -Scope Global -ErrorAction SilentlyContinue
+    $vHard  = Get-Variable -Name hard -ErrorAction SilentlyContinue
+    if ($vForce -and $vForce.Value) {
+        $forced = ([string]$vForce.Value).Trim().ToUpperInvariant()
+    } elseif ($vHard -and $vHard.Value) {
+        $forced = 'HARD'
+    }
+    # Clear global overrides so a later run in the same console defaults back to SOFT
+    Remove-Variable -Name UN_ForceMode -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name hard -Scope Global -ErrorAction SilentlyContinue
+
+    if ($forced -eq 'MENU') {
+        Write-Host ''
+        Write-Host (' ' + ('=' * 78)) -ForegroundColor White
+        Write-Host '  SELECT SCAN MODE  (Use UP/DOWN arrows, press ENTER to confirm)' -ForegroundColor White
+        Write-Host (' ' + ('=' * 78)) -ForegroundColor DarkGray
+        $idx = Show-RadioMenu 'CHOOSE MODE:' @(
+            @{ Label = 'SOFT MODE'; Desc = 'Fast & simple scan (no monitor/ADB/allowlist prompts)'; Color = 'Green' },
+            @{ Label = 'HARD MODE'; Desc = 'Strict check (Monitor + Allowlist + ADB Android scan)'; Color = 'Yellow' }
+        )
+        $script:AllowlistMode = ($idx -eq 1)
+    } elseif ($forced -eq 'HARD') {
+        $script:AllowlistMode = $true
+    } else {
+        $script:AllowlistMode = $false
+    }
+
+    $script:ModeLabel = if ($script:AllowlistMode) { 'HARD (ALLOWLIST)' } else { 'SOFT (NORMAL)' }
     $col = if ($script:AllowlistMode) { 'Yellow' } else { 'Green' }
     Write-Host ''
-    Write-Host ("  [MODE SELECTED] {0}" -f $script:ModeLabel) -ForegroundColor $col
+    if ($script:AllowlistMode) {
+        Write-Host '  [MODE] HARD (ALLOWLIST + MONITOR + ADB)' -ForegroundColor $col
+    } else {
+        Write-Host '  [MODE] SOFT (NORMAL)' -ForegroundColor $col
+    }
     Write-Host ''
 }
 
