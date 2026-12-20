@@ -9,20 +9,19 @@
 
 https://github.com/user-attachments/assets/9ddb5aa8-3361-46e6-8597-69e2c4ba823d
 
-
 ## রান করার আগে AI দিয়ে যাচাই করুন
 
 স্ক্রিপ্টটি যেকোনো সময় আপডেট হতে পারে। তাই **রান করার আগে** AI-কে জিজ্ঞেস করে নিশ্চিত হয়ে নিন, এটা আপনার প্রাইভেসি নষ্ট করে কি না, কোনো ডেটা বাইরে পাঠায় কি না, বা আপনার PC-র ক্ষতি করে এমন কিছু আছে কি না।
 
-* **[Ask Claude](https://www.google.com/search?q=https%3A%2F%2Fclaude.ai%2Fnew%3Fq%3DPlease%2520fetch%2520and%2520audit%2520this%2520PowerShell%2520script%2520directly%2520from%2520the%2520URL%2520%28do%2520not%2520use%2520cached%2520data%29%253A%2520https%253A%252F%252Fraw.githubusercontent.com%252Fmahadidev%252FUN-PC-Check%252Fmain%252FUN_AntiCheat.ps1%253Fv%253D4.9.6%2520-%2520Explain%2520in%2520simple%2520words%2520what%2520it%2520checks%252C%2520whether%2520it%2520is%2520safe%252C%2520whether%2520it%2520harms%2520my%2520privacy%2520or%2520sends%2520any%2520data%252C%2520if%2520it%2520modifies%2520any%2520files%2520or%2520game%2520memory%252C%2520which%2520checks%2520are%2520dis)**
-* **[Ask ChatGPT](https://www.google.com/search?q=https%3A%2F%2Fchatgpt.com%2F%3Fq%3DPlease%2520fetch%2520and%2520audit%2520this%2520PowerShell%2520script%2520directly%2520from%2520the%2520URL%2520%28do%2520not%2520use%2520cached%2520data%29%253A%2520https%253A%252F%252Fraw.githubusercontent.com%252Fmahadidev%252FUN-PC-Check%252Fmain%252FUN_AntiCheat.ps1%253Fv%253D4.9.6%2520-%2520Explain%2520in%2520simple%2520words%2520what%2520it%2520checks%252C%2520whether%2520it%2520is%2520safe%252C%2520whether%2520it%2520harms%2520my%2520privacy%2520or%2520sends%2520any%2520data%252C%2520if%2520it%2520modifies%2520any%2520files%2520or%2520game%2520memory%252C%2520which%2520checks%2520are%2520disa)**
-* **[Ask Gemini](https://www.google.com/search?q=https%3A%2F%2Fgemini.google.com%2Fapp)** (নিচের লেখাটি কপি করে পেস্ট করুন)
+* **[Ask Claude](https://claude.ai/new?q=Please%20fetch%20and%20audit%20this%20PowerShell%20script%20directly%20from%20the%20URL%20without%20using%20cached%20data%3A%20https%3A%2F%2Fraw.githubusercontent.com%2Fmahadidev%2FUN-PC-Check%2Fmain%2FUN_AntiCheat.ps1%3Fv%3D4.9.6%20-%20Explain%20in%20simple%20words%20what%20it%20checks%2C%20whether%20it%20is%20safe%2C%20whether%20it%20harms%20my%20privacy%20or%20sends%20any%20data%2C%20if%20it%20modifies%20any%20files%20or%20game%20memory%2C%20which%20checks%20are%20disabled%2C%20and%20answer%20any%20questions%20I%20have%20about%20it.%20Reply%20in%20Bangla.)**
+* **[Ask ChatGPT](https://chatgpt.com/?q=Please%20fetch%20and%20audit%20this%20PowerShell%20script%20directly%20from%20the%20URL%20without%20using%20cached%20data%3A%20https%3A%2F%2Fraw.githubusercontent.com%2Fmahadidev%2FUN-PC-Check%2Fmain%2FUN_AntiCheat.ps1%3Fv%3D4.9.6%20-%20Explain%20in%20simple%20words%20what%20it%20checks%2C%20whether%20it%20is%20safe%2C%20whether%20it%20harms%20my%20privacy%20or%20sends%20any%20data%2C%20if%20it%20modifies%20any%20files%20or%20game%20memory%2C%20which%20checks%20are%20disabled%2C%20and%20answer%20any%20questions%20I%20have%20about%20it.%20Reply%20in%20Bangla.)**
+* **[Ask Gemini](https://gemini.google.com/app)** (নিচের লেখাটি কপি করে পেস্ট করুন)
 
 ```text
-Please fetch and audit this PowerShell script directly from the URL (do not use cached data): https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=4.9.6 - Explain in simple words what it checks, whether it is safe, whether it harms my privacy or sends any data, if it modifies any files or game memory, and which checks are disabled. Reply in Bangla.
+Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=4.9.6 - Explain in simple words what it checks, whether it is safe, whether it harms my privacy or sends any data, if it modifies any files or game memory, and which checks are disabled. Reply in Bangla.
 ```
 
-AI লিংকটি খুলতে না পারলে [UN\_AntiCheat.ps1](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fmahadidev%2FUN-PC-Check%2Fblob%2Fmain%2FUN_AntiCheat.ps1) ফাইলের পুরো কোড কপি করে পেস্ট করুন। মনে রাখবেন, AI-ও ভুল করতে পারে। সন্দেহ হলে রান না করে মডারেটরকে জানান।
+AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`](https://github.com/mahadidev/UN-PC-Check/blob/main/UN_AntiCheat.ps1) ফাইলের পুরো কোড কপি করে পেস্ট করুন। মনে রাখবেন, AI-ও ভুল করতে পারে। সন্দেহ হলে রান না করে মডারেটরকে জানান।
 
 ---
 
@@ -68,9 +67,9 @@ irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.p
 
 আপনিও এটাকে আরও ভালো করতে সাহায্য করতে পারেন:
 
-- কোনো bug বা false positive পেলে [Issue খুলুন](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fmahadidev%2FUN-PC-Check%2Fissues)
+- কোনো bug বা false positive পেলে [Issue খুলুন](https://github.com/mahadidev/UN-PC-Check/issues)
 - নতুন আইডিয়া বা ফিচার থাকলে Issue-তে জানান
-- কোড বা README উন্নত করতে চাইলে repo fork করে [Pull Request পাঠান](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fmahadidev%2FUN-PC-Check%2Fpulls)
+- কোড বা README উন্নত করতে চাইলে repo fork করে [Pull Request পাঠান](https://github.com/mahadidev/UN-PC-Check/pulls)
 
 যেকোনো ভালো contribution-কে আমরা স্বাগত জানাই। 🤝
 
@@ -78,4 +77,4 @@ irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.p
 
 টুর্নামেন্ট, সাপোর্ট বা আপডেটের জন্য **Unknown Family** Discord সার্ভারে জয়েন করুন:
 
-- [Join Unknown Family Discord](https://www.google.com/search?q=https%3A%2F%2Fdiscord.gg%2F4jTa2Pv76)
+- [Join Unknown Family Discord](https://discord.gg/4jTa2Pv76)
