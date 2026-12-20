@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v4.9.6 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
+ UN_AntiCheat.ps1  (v5.0 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -38,6 +38,13 @@
    - SELF-PROTECTION & CLOCK DRIFT: Detects untrusted write handles to scanner,
      system clock tampering (Stopwatch vs UTC), timeout-safe ADB execution, and
      BelowNormal priority so game FPS is unaffected.
+ v5.0 UPGRADES
+   - 48H DELETED-FILE FORENSICS (ALL MODES): Checks BAM registry, Recycle Bin
+     ($I metadata), NTFS USN Journal (fast tail read), Prefetch & Recent .lnk
+     for recently deleted cheats/injectors/DLLs (YELLOW list; confirmed hits RED).
+   - SYSTEM BINARY MASQUERADE & WRONG-PATH CHECK: Flags fake/renamed system EXEs
+     (explorer.exe, svchost.exe, cmd.exe, etc.) running or deleted outside their
+     canonical Windows paths, plus unsigned proxy DLLs in emulator/user folders.
 =====================================================================
 #>
 
@@ -269,7 +276,7 @@ Write-Host ' |                                                                  
 Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
 Write-Host ' |                                                                            |' -ForegroundColor DarkGray
 Write-Host ' +============================================================================+' -ForegroundColor White
-Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.6   |   100% OFFLINE   |   READ-ONLY AUDIT  ').PadRight(80) -ForegroundColor Black -BackgroundColor White
+Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v5.0   |   100% OFFLINE   |   READ-ONLY AUDIT  ').PadRight(80) -ForegroundColor Black -BackgroundColor White
 Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
 Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
 Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
@@ -697,7 +704,7 @@ function Show-BrandBanner {
     Write-Host ' |        #####   ##  ###  ##  ##  ##  ###   #####    ### ###   ##  ###       |' -ForegroundColor White
     Write-Host ' |           F  A  M  I  L  Y    |    A  N  T  I  -  C  H  E  A  T            |' -ForegroundColor Gray
     Write-Host ' +============================================================================+' -ForegroundColor White
-    Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v4.9.6  |  100% OFFLINE  |  LIVE TOURNAMENT      ').PadRight(80) -ForegroundColor Black -BackgroundColor White
+    Write-Host ('   UNKNOWN FAMILY ANTI-CHEAT v5.0  |  100% OFFLINE  |  LIVE TOURNAMENT      ').PadRight(80) -ForegroundColor Black -BackgroundColor White
     Write-Host ' NOTE: A RED flag does NOT prove cheating, and a GREEN result does NOT mean' -ForegroundColor Gray
     Write-Host '       100% fair play. Every finding should be verified by a moderator.' -ForegroundColor Gray
     Write-Host (' ' + ('-' * 78)) -ForegroundColor DarkGray
@@ -1013,14 +1020,11 @@ function Select-ScanMode {
     }
 
     $script:ModeLabel = if ($script:AllowlistMode) { 'HARD (ALLOWLIST)' } else { 'SOFT (NORMAL)' }
-    $col = if ($script:AllowlistMode) { 'Yellow' } else { 'Green' }
-    Write-Host ''
     if ($script:AllowlistMode) {
-        Write-Host '  [MODE] HARD (ALLOWLIST + MONITOR + ADB)' -ForegroundColor $col
-    } else {
-        Write-Host '  [MODE] SOFT (NORMAL)' -ForegroundColor $col
+        Write-Host ''
+        Write-Host '  [MODE] HARD (ALLOWLIST + MONITOR + ADB)' -ForegroundColor Yellow
+        Write-Host ''
     }
-    Write-Host ''
 }
 
 function Test-AppAllowed([string]$ProcName, [string]$Path) {
@@ -1358,7 +1362,354 @@ function Get-ImGuiSuspects {
 }
 
 
-$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot|injector|modmenu|ffpanel|external[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|xenos|reclass|gameguardian)'
+$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot|injector|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|xenos|reclass|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff|stream[\s_-]?mode)'
+$ProxyDllNameRegex   = '(?i)^(version|d3d11|dxgi|winmm|opengl32|hid|dinput8|dbghelp|wsock32|msimg32)\.dll$'
+
+# Canonical Windows system binary paths - if any of these runs or is deleted from a DIFFERENT path, it is CRITICAL (RED)
+$SystemBinaryCanonicalMap = @{
+    'explorer'              = '(?i)^[A-Z]:\\Windows\\explorer\.exe$'
+    'svchost'               = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\svchost\.exe$'
+    'lsass'                 = '(?i)^[A-Z]:\\Windows\\System32\\lsass\.exe$'
+    'csrss'                 = '(?i)^[A-Z]:\\Windows\\System32\\csrss\.exe$'
+    'smss'                  = '(?i)^[A-Z]:\\Windows\\System32\\smss\.exe$'
+    'wininit'               = '(?i)^[A-Z]:\\Windows\\System32\\wininit\.exe$'
+    'winlogon'              = '(?i)^[A-Z]:\\Windows\\System32\\winlogon\.exe$'
+    'services'              = '(?i)^[A-Z]:\\Windows\\System32\\services\.exe$'
+    'dwm'                   = '(?i)^[A-Z]:\\Windows\\System32\\dwm\.exe$'
+    'conhost'               = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\conhost\.exe$'
+    'taskhostw'             = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\taskhostw\.exe$'
+    'sihost'                = '(?i)^[A-Z]:\\Windows\\System32\\sihost\.exe$'
+    'ctfmon'                = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\ctfmon\.exe$'
+    'spoolsv'               = '(?i)^[A-Z]:\\Windows\\System32\\spoolsv\.exe$'
+    'dllhost'               = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\dllhost\.exe$'
+    'rundll32'              = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\rundll32\.exe$'
+    'cmd'                   = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\cmd\.exe$'
+    'taskmgr'               = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\Taskmgr\.exe$'
+    'msiexec'               = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\msiexec\.exe$'
+    'audiodg'               = '(?i)^[A-Z]:\\Windows\\System32\\audiodg\.exe$'
+    'fontdrvhost'           = '(?i)^[A-Z]:\\Windows\\System32\\fontdrvhost\.exe$'
+    'lsaiso'                = '(?i)^[A-Z]:\\Windows\\System32\\LsaIso\.exe$'
+    'smartscreen'           = '(?i)^[A-Z]:\\Windows\\System32\\smartscreen\.exe$'
+    'runtimebroker'         = '(?i)^[A-Z]:\\Windows\\System32\\RuntimeBroker\.exe$'
+    'backgroundtaskhost'    = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\backgroundTaskHost\.exe$'
+    'applicationframehost'  = '(?i)^[A-Z]:\\Windows\\System32\\ApplicationFrameHost\.exe$'
+    'searchindexer'         = '(?i)^[A-Z]:\\Windows\\System32\\SearchIndexer\.exe$'
+    'wmiprvse'              = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\wbem\\WmiPrvSE\.exe$'
+    'securityhealthservice' = '(?i)^[A-Z]:\\Windows\\System32\\SecurityHealthService\.exe$'
+    'regedit'               = '(?i)^[A-Z]:\\Windows\\(regedit\.exe|(System32|SysWOW64)\\regedit\.exe)$'
+    'notepad'               = '(?i)^[A-Z]:\\(Windows\\(notepad\.exe|(System32|SysWOW64)\\notepad\.exe)|Program Files\\WindowsApps\\Microsoft\.WindowsNotepad)'
+    'powershell'            = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\WindowsPowerShell\\v1\.0\\powershell\.exe$'
+    'msmpeng'               = '(?i)^[A-Z]:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\[^\\]+\\MsMpEng\.exe$'
+}
+
+$PopularAppMasqRegex = '(?i)^(chrome|msedge|discord|spotify|steam|hd-player|bluestacks|dnplayer|obs64|nvidia|geforce)$'
+
+function Test-SystemBinaryMasquerade([string]$FullPath) {
+    if (-not $FullPath) { return $false }
+    try {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($FullPath).ToLowerInvariant()
+        if ($SystemBinaryCanonicalMap.ContainsKey($base)) {
+            return ($FullPath -notmatch $SystemBinaryCanonicalMap[$base])
+        }
+    } catch { }
+    return $false
+}
+
+function Get-DosDeviceDriveMap {
+    $map = @{}
+    try {
+        foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+            $dl = $d.Name.TrimEnd('\')
+            $dev = [AcNative]::DosDevice($dl)
+            if ($dev) { $map[$dev.TrimEnd('\')] = $dl }
+        }
+    } catch { }
+    return $map
+}
+
+function Convert-DevicePathToWinPath([string]$DevPath, [hashtable]$DriveMap) {
+    if (-not $DevPath) { return $DevPath }
+    foreach ($k in $DriveMap.Keys) {
+        if ($DevPath.StartsWith($k, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return ($DriveMap[$k] + $DevPath.Substring($k.Length))
+        }
+    }
+    return $DevPath
+}
+
+function Get-WrongPathProxyDlls {
+    $out = @()
+    $scanDirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    # 1. Running emulator directories
+    foreach ($emu in (Get-RunningEmulators)) {
+        try {
+            if ($emu.Path) {
+                $dir = Split-Path -Parent $emu.Path
+                if ($dir -and (Test-Path -LiteralPath $dir)) { [void]$scanDirs.Add($dir) }
+            }
+        } catch { }
+    }
+    # 2. User Desktop & Downloads (top-level only for speed)
+    foreach ($ud in @(
+        [Environment]::GetFolderPath('Desktop'),
+        (Join-Path $env:USERPROFILE 'Downloads')
+    )) {
+        if ($ud -and (Test-Path -LiteralPath $ud)) { [void]$scanDirs.Add($ud) }
+    }
+    foreach ($dir in $scanDirs) {
+        try {
+            $dlls = @(Get-ChildItem -LiteralPath $dir -Filter '*.dll' -File -ErrorAction SilentlyContinue)
+            foreach ($f in $dlls) {
+                if ($f.Name -notmatch $ProxyDllNameRegex) { continue }
+                $sig = Get-DllSignature $f.FullName
+                if (-not $sig.Valid) {
+                    $out += [pscustomobject]@{
+                        Path   = $f.FullName
+                        Detail = "Unsigned proxy DLL in wrong/emulator path ('$($f.Name)'): [$(Hide-User $f.FullName)] ($($sig.Status))"
+                    }
+                }
+            }
+        } catch { }
+    }
+    return $out
+}
+
+function Get-BamDeletedHistory([int]$LookbackHrs = 48) {
+    $red = @(); $yellow = @()
+    $cutoff = (Get-Date).AddHours(-$LookbackHrs)
+    $driveMap = Get-DosDeviceDriveMap
+    $ignoreRx = '(' + ($BamIgnorePatterns -join '|') + ')'
+    $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    $bamRoots = @(
+        'HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings',
+        'HKLM:\SYSTEM\CurrentControlSet\Services\bam\UserSettings'
+    )
+    foreach ($root in $bamRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($sidKey in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            $props = Get-ItemProperty -LiteralPath $sidKey.PSPath -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            foreach ($p in $props.PSObject.Properties) {
+                if ($p.Name -in @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider','Version','SequenceNumber')) { continue }
+                if (-not ($p.Value -is [byte[]]) -or $p.Value.Length -lt 8) { continue }
+                try {
+                    $ft = [System.BitConverter]::ToInt64($p.Value, 0)
+                    if ($ft -le 0) { continue }
+                    $runTime = [DateTime]::FromFileTimeUtc($ft).ToLocalTime()
+                    if ($runTime -lt $cutoff) { continue }
+                } catch { continue }
+
+                $winPath = Convert-DevicePathToWinPath $p.Name $driveMap
+                if ($winPath -notmatch '^[A-Z]:\\') { continue }
+                if (Test-Path -LiteralPath $winPath) { continue }  # still exists on disk
+                if (-not $seen.Add($winPath)) { continue }
+
+                $ts = $runTime.ToString('yyyy-MM-dd hh:mm tt')
+                $isCheatKw = ($winPath -match $CheatPanelNameRegex)
+                $isMasq    = (Test-SystemBinaryMasquerade $winPath)
+
+                if ($isCheatKw) {
+                    $red += "[BAM $ts] Ran & DELETED confirmed cheat/panel EXE: $(Hide-User $winPath)"
+                } elseif ($isMasq) {
+                    $red += "[BAM $ts] Ran & DELETED masqueraded Windows system EXE in WRONG path: $(Hide-User $winPath)"
+                } else {
+                    # Skip noisy installers/updaters/Windows core temp unless cheat/masquerade
+                    if ($winPath -match "(?i)$ignoreRx") { continue }
+                    if ($winPath -match '(?i)^[A-Z]:\\Windows\\(WinSxS|SoftwareDistribution|servicing|Installer|System32\\DriverStore)\\') { continue }
+                    if ($winPath -match '(?i)\\AppData\\Local\\Temp\\(ns[a-z0-9]+\.tmp|is-[a-z0-9]+\.tmp|_MEI\d+|RarSFX|7zS|scoped_dir)') { continue }
+                    $yellow += "[BAM $ts] Ran & DELETED EXE (last 48h): $(Hide-User $winPath)"
+                }
+            }
+        }
+    }
+    return [pscustomobject]@{ Red = @($red | Select-Object -First 25); Yellow = @($yellow | Select-Object -First 30) }
+}
+
+function Get-RecycleBinDeletedHistory([int]$LookbackHrs = 48) {
+    $red = @(); $yellow = @()
+    $cutoff = (Get-Date).AddHours(-$LookbackHrs)
+    $interestingExt = '(?i)\.(exe|dll|sys|apk|ahk|bat|cmd|ps1|vbs|zip|rar|7z|reg|msi)$'
+    $ignoreRx = '(' + ($BamIgnorePatterns -join '|') + ')'
+    $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($drv in @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+        $rbRoot = Join-Path $drv.Name '$Recycle.Bin'
+        if (-not (Test-Path -LiteralPath $rbRoot)) { continue }
+        $iFiles = @(Get-ChildItem -LiteralPath $rbRoot -Recurse -Force -Filter '$I*' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $cutoff })
+        foreach ($f in $iFiles) {
+            try {
+                $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+                if ($bytes.Length -lt 28) { continue }
+                $ver = [System.BitConverter]::ToInt64($bytes, 0)
+                $delFt = [System.BitConverter]::ToInt64($bytes, 16)
+                $delTime = [DateTime]::FromFileTimeUtc($delFt).ToLocalTime()
+                if ($delTime -lt $cutoff) { continue }
+
+                $origPath = ''
+                if ($ver -eq 1) {
+                    $origPath = [System.Text.Encoding]::Unicode.GetString($bytes, 24, $bytes.Length - 24).TrimEnd([char]0)
+                } elseif ($ver -eq 2 -and $bytes.Length -ge 30) {
+                    $charCount = [System.BitConverter]::ToInt32($bytes, 24)
+                    $byteLen = [Math]::Min($charCount * 2, $bytes.Length - 28)
+                    if ($byteLen -gt 0) {
+                        $origPath = [System.Text.Encoding]::Unicode.GetString($bytes, 28, $byteLen).TrimEnd([char]0)
+                    }
+                }
+                if (-not $origPath) { continue }
+                if (-not $seen.Add($origPath)) { continue }
+
+                $leaf = Split-Path -Leaf $origPath
+                $isCheatKw = ($origPath -match $CheatPanelNameRegex)
+                $isMasq    = (Test-SystemBinaryMasquerade $origPath)
+                $isProxy   = ($leaf -match $ProxyDllNameRegex) -and ($origPath -notmatch '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\')
+                $isExt     = ($leaf -match $interestingExt)
+
+                if (-not ($isCheatKw -or $isMasq -or $isProxy -or $isExt)) { continue }
+                $ts = $delTime.ToString('yyyy-MM-dd hh:mm tt')
+
+                if ($isCheatKw) {
+                    $red += "[RecycleBin $ts] Deleted cheat/panel file: $(Hide-User $origPath)"
+                } elseif ($isMasq) {
+                    $red += "[RecycleBin $ts] Deleted masqueraded Windows system EXE in WRONG path: $(Hide-User $origPath)"
+                } elseif ($isProxy) {
+                    $red += "[RecycleBin $ts] Deleted proxy DLL from non-system path: $(Hide-User $origPath)"
+                } else {
+                    if ($origPath -match "(?i)$ignoreRx") { continue }
+                    $yellow += "[RecycleBin $ts] Deleted executable/DLL/archive (last 48h): $(Hide-User $origPath)"
+                }
+            } catch { }
+        }
+    }
+    return [pscustomobject]@{ Red = @($red | Select-Object -First 25); Yellow = @($yellow | Select-Object -First 30) }
+}
+
+function Get-UsnDeletedHistory([int]$LookbackHrs = 48) {
+    $red = @(); $yellow = @(); $wipedNote = $null
+    $cutoff = (Get-Date).AddHours(-$LookbackHrs)
+    $interestingExt = '(?i)\.(exe|dll|sys|apk|ahk|bat|ps1|zip|rar|7z)$'
+    $ignoreRx = '(' + ($BamIgnorePatterns -join '|') + '|tmp|cache|backup|manifest|mui|nls|cat|winmd|ni\.dll|resources\.dll)'
+
+    try {
+        $qOut = Invoke-ExeTimeout 'fsutil.exe' 'usn queryjournal C:' 4000
+        if (-not $qOut) { return [pscustomobject]@{ Red = @(); Yellow = @(); Wiped = $null } }
+        $firstUsn = [int64]0; $nextUsn = [int64]0
+        if ($qOut -match '(?i)First Usn\s*:\s*0x([0-9a-f]+)') { $firstUsn = [Convert]::ToInt64($Matches[1], 16) }
+        if ($qOut -match '(?i)Next Usn\s*:\s*0x([0-9a-f]+)')  { $nextUsn  = [Convert]::ToInt64($Matches[1], 16) }
+        if ($nextUsn -le 0) { return [pscustomobject]@{ Red = @(); Yellow = @(); Wiped = $null } }
+
+        # Fast tail read: only inspect last ~25 MB of USN records so it finishes in ~1-2 seconds
+        $startUsn = [Math]::Max($firstUsn, ($nextUsn - 25000000))
+        $rOut = Invoke-ExeTimeout 'fsutil.exe' ("usn readjournal C: startusn={0} csv" -f $startUsn) 6500
+        if (-not $rOut) { return [pscustomobject]@{ Red = @(); Yellow = @(); Wiped = $null } }
+
+        $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+        $oldestTs = $null
+        foreach ($line in ($rOut -split "`r?`n")) {
+            if (-not $line -or $line.StartsWith('Usn,')) { continue }
+            # Only inspect Delete or Rename-Old-Name records
+            if ($line -notmatch '(?i)(File delete|Rename: old name)') { continue }
+            $parts = $line -split ','
+            if ($parts.Count -lt 6) { continue }
+            $fname  = $parts[1].Trim('"').Trim()
+            $reason = $parts[4].Trim('"').Trim()
+            $tsRaw  = $parts[5].Trim('"').Trim()
+            if (-not $fname) { continue }
+
+            $recTime = $null
+            try { $recTime = [DateTime]::Parse($tsRaw) } catch { }
+            if ($recTime) {
+                if (-not $oldestTs -or $recTime -lt $oldestTs) { $oldestTs = $recTime }
+                if ($recTime -lt $cutoff) { continue }
+            }
+
+            $isCheatKw = ($fname -match $CheatPanelNameRegex)
+            $isProxy   = ($fname -match $ProxyDllNameRegex)
+            $isExt     = ($fname -match $interestingExt)
+            if (-not ($isCheatKw -or $isProxy -or $isExt)) { continue }
+            if (-not $seen.Add($fname)) { continue }
+
+            $tsTxt = if ($recTime) { $recTime.ToString('yyyy-MM-dd hh:mm tt') } else { 'recent' }
+            $act   = if ($reason -match '(?i)File delete') { 'Deleted' } else { 'Renamed' }
+
+            if ($isCheatKw) {
+                $red += "[USN $tsTxt] $act confirmed cheat/panel/injector file: $fname"
+            } elseif ($isProxy) {
+                $yellow += "[USN $tsTxt] $act proxy DLL (verify if cheat sideload): $fname"
+            } else {
+                if ($fname -match "(?i)$ignoreRx") { continue }
+                if ($fname -match '(?i)\.(exe|dll|sys|apk|ahk)$') {
+                    $yellow += "[USN $tsTxt] $act file (last 48h): $fname"
+                }
+            }
+        }
+        # If firstUsn == 0 and oldest record in entire journal is < UsnRecentHrs, journal was likely recreated/wiped
+        if ($firstUsn -eq 0 -and $oldestTs -and ($oldestTs -gt (Get-Date).AddHours(-$UsnRecentHrs))) {
+            $wipedNote = "USN Journal appears recently recreated/wiped (oldest record: $($oldestTs.ToString('yyyy-MM-dd hh:mm tt')))"
+        }
+    } catch { }
+    return [pscustomobject]@{ Red = @($red | Select-Object -First 25); Yellow = @($yellow | Select-Object -First 25); Wiped = $wipedNote }
+}
+
+function Get-PrefetchAndRecentSuspects([int]$LookbackHrs = 48) {
+    $red = @(); $yellow = @()
+    $cutoff = (Get-Date).AddHours(-$LookbackHrs)
+    $ignoreRx = '(' + ($BamIgnorePatterns -join '|') + ')'
+
+    # 1. Prefetch check (48h cheat keywords + wipe check)
+    $pfDir = "$env:SystemRoot\Prefetch"
+    if (Test-Path -LiteralPath $pfDir) {
+        try {
+            $allPf = @(Get-ChildItem -LiteralPath $pfDir -Filter '*.pf' -File -ErrorAction SilentlyContinue)
+            $pfEnabled = 3
+            try { $pfEnabled = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -Name 'EnablePrefetcher' -ErrorAction Stop).EnablePrefetcher } catch { }
+            if ($pfEnabled -ne 0) {
+                if ($allPf.Count -eq 0) {
+                    $yellow += '[Prefetch] Prefetch folder is completely empty (possible evidence wipe)'
+                } else {
+                    $oldest = ($allPf | Sort-Object LastWriteTime | Select-Object -First 1).LastWriteTime
+                    if ($oldest -gt (Get-Date).AddMinutes(-$PrefetchMinAgeMin)) {
+                        $yellow += "[Prefetch] All Prefetch files are newer than $PrefetchMinAgeMin min (oldest: $($oldest.ToString('hh:mm tt'))) - possible wipe"
+                    }
+                }
+            }
+            foreach ($pf in @($allPf | Where-Object { $_.LastWriteTime -ge $cutoff })) {
+                if ($pf.Name -match $CheatPanelNameRegex) {
+                    $red += "[Prefetch $($pf.LastWriteTime.ToString('yyyy-MM-dd hh:mm tt'))] Cheat/panel execution record: $($pf.Name)"
+                }
+            }
+        } catch { }
+    }
+
+    # 2. Recent shortcuts (.lnk) - catches deleted cheat folders/files opened within 48h
+    $recDir = Join-Path $env:APPDATA 'Microsoft\Windows\Recent'
+    if (Test-Path -LiteralPath $recDir) {
+        try {
+            $wsh = New-Object -ComObject WScript.Shell
+            $lnks = @(Get-ChildItem -LiteralPath $recDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -ge $cutoff })
+            foreach ($lnk in $lnks) {
+                try {
+                    $tgt = $wsh.CreateShortcut($lnk.FullName).TargetPath
+                    if (-not $tgt) { continue }
+                    $ts = $lnk.LastWriteTime.ToString('yyyy-MM-dd hh:mm tt')
+                    $isDel = (-not (Test-Path -LiteralPath $tgt))
+                    $isCheatKw = ($tgt -match $CheatPanelNameRegex) -or ($lnk.Name -match $CheatPanelNameRegex)
+                    $isMasq    = (Test-SystemBinaryMasquerade $tgt)
+                    if ($isCheatKw) {
+                        $tag = if ($isDel) { 'DELETED' } else { 'OPENED' }
+                        $red += "[Recent $ts] $tag cheat/panel file: $(Hide-User $tgt)"
+                    } elseif ($isMasq) {
+                        $red += "[Recent $ts] Masqueraded Windows system EXE in WRONG path: $(Hide-User $tgt)"
+                    } elseif ($isDel -and ($tgt -match '(?i)\.(exe|dll|sys|apk|ahk|bat|ps1)$') -and ($tgt -notmatch "(?i)$ignoreRx")) {
+                        $yellow += "[Recent $ts] Recently opened & DELETED file (last 48h): $(Hide-User $tgt)"
+                    }
+                } catch { }
+            }
+        } catch { }
+    }
+    return [pscustomobject]@{ Red = @($red | Select-Object -First 20); Yellow = @($yellow | Select-Object -First 25) }
+}
 
 function Get-SuspiciousPanelProcs {
     $out = @()
@@ -1374,6 +1725,53 @@ function Get-SuspiciousPanelProcs {
             } catch { }
         }
         $start = 0; try { $start = $p.StartTime.Ticks } catch { }
+        # 0. Masqueraded Windows system binary (e.g. explorer.exe / svchost.exe / cmd.exe in WRONG path or non-Microsoft signed) -> CRITICAL RED
+        if ($pPath) {
+            if (Test-SystemBinaryMasquerade $pPath) {
+                $out += [pscustomobject]@{
+                    Key    = "masqsys:$($p.ProcessName):$($p.Id):$start"
+                    Name   = $p.ProcessName
+                    ProcId = $p.Id
+                    Path   = $pPath
+                    Level  = 'CRITICAL'
+                    Points = 85
+                    Detail = "MASQUERADED Windows system process in WRONG path: '$($p.ProcessName).exe' (PID $($p.Id)) [$(Hide-User $pPath)]"
+                }
+                continue
+            }
+            $baseLc = [System.IO.Path]::GetFileNameWithoutExtension($pPath).ToLowerInvariant()
+            if ($SystemBinaryCanonicalMap.ContainsKey($baseLc) -and (Test-Path -LiteralPath $pPath)) {
+                $sysSig = Get-DllSignature $pPath
+                if (-not $sysSig.Valid -or ($sysSig.Signer -notmatch '(?i)Microsoft')) {
+                    $out += [pscustomobject]@{
+                        Key    = "tampered_sys:$($p.ProcessName):$($p.Id):$start"
+                        Name   = $p.ProcessName
+                        ProcId = $p.Id
+                        Path   = $pPath
+                        Level  = 'CRITICAL'
+                        Points = 85
+                        Detail = "TAMPERED/FAKE Windows system binary (not Microsoft-signed): '$($p.ProcessName).exe' (PID $($p.Id)) [$($sysSig.Status)] [$(Hide-User $pPath)]"
+                    }
+                    continue
+                }
+            }
+            # Fake/renamed cheat pretending to be a popular app (chrome/discord/spotify/hd-player) from user/temp folder without valid signature
+            if ($p.ProcessName -match $PopularAppMasqRegex -and $pPath -match '(?i)(\Downloads\|\Desktop\|\Temp\|\Public\|^[D-Z]:\[^\]+\.exe$)' -and (Test-Path -LiteralPath $pPath)) {
+                $appSig = Get-DllSignature $pPath
+                if (-not $appSig.Valid) {
+                    $out += [pscustomobject]@{
+                        Key    = "masqapp:$($p.ProcessName):$($p.Id):$start"
+                        Name   = $p.ProcessName
+                        ProcId = $p.Id
+                        Path   = $pPath
+                        Level  = 'CRITICAL'
+                        Points = 70
+                        Detail = "Possible renamed cheat masquerading as '$($p.ProcessName).exe' (unsigned in suspicious path, PID $($p.Id)) [$(Hide-User $pPath)]"
+                    }
+                    continue
+                }
+            }
+        }
         # 1. Explicit cheat/panel keyword match (name, title, or FileVersionInfo - catches renamed panels)
         if ($meta -match $CheatPanelNameRegex -and $p.ProcessName -notmatch '(?i)^(chrome|msedge|firefox|opera|brave|powershell|pwsh|WindowsTerminal|conhost|UN_AntiCheat)$') {
             $out += [pscustomobject]@{
@@ -1990,10 +2388,69 @@ try {
     Set-CheckStatus 'EventLog' 'Ran'
 } catch { Set-CheckStatus 'EventLog' 'Failed' }
 
-# Noisy PC-history checks kept disabled by tournament policy (zero false flags)
-Set-CheckStatus 'BAM' 'Skipped'
-Set-CheckStatus 'USN' 'Skipped'
-Set-CheckStatus 'Prefetch' 'Skipped'
+# ---------------------------------------------------------------
+# 5B. 48-HOUR DELETED-FILE FORENSICS & WRONG-PATH CHECKS (ALL MODES)
+# ---------------------------------------------------------------
+Write-Host "[*] Checking 48h deleted execution history (BAM)..." -ForegroundColor Cyan
+try {
+    $bamRes = Get-BamDeletedHistory $BamLookbackHrs
+    if ($bamRes.Red.Count -gt 0) {
+        Add-Finding 'BAM' "Confirmed cheat/masqueraded EXE ran & deleted (last ${BamLookbackHrs}h): $($bamRes.Red.Count)" 75 $bamRes.Red -Level 'CRITICAL'
+    }
+    if ($bamRes.Yellow.Count -gt 0) {
+        Add-Finding 'BAM' "Recently ran & deleted EXE(s) (last ${BamLookbackHrs}h - moderator review): $($bamRes.Yellow.Count)" 20 $bamRes.Yellow -Level 'WARNING'
+    }
+    Set-CheckStatus 'BAM' 'Ran'
+} catch { Set-CheckStatus 'BAM' 'Failed' }
+
+Write-Host "[*] Checking Recycle Bin deleted files (last ${BamLookbackHrs}h)..." -ForegroundColor Cyan
+try {
+    $rbRes = Get-RecycleBinDeletedHistory $BamLookbackHrs
+    if ($rbRes.Red.Count -gt 0) {
+        Add-Finding 'RecycleBin' "Confirmed cheat/masqueraded/proxy file in Recycle Bin (last ${BamLookbackHrs}h): $($rbRes.Red.Count)" 75 $rbRes.Red -Level 'CRITICAL'
+    }
+    if ($rbRes.Yellow.Count -gt 0) {
+        Add-Finding 'RecycleBin' "Recently deleted executable/DLL/archive in Recycle Bin (last ${BamLookbackHrs}h): $($rbRes.Yellow.Count)" 15 $rbRes.Yellow -Level 'WARNING'
+    }
+    Set-CheckStatus 'RecycleBin' 'Ran'
+} catch { Set-CheckStatus 'RecycleBin' 'Failed' }
+
+Write-Host "[*] Checking NTFS USN Journal for Shift+Deleted files (last ${BamLookbackHrs}h)..." -ForegroundColor Cyan
+try {
+    $usnRes = Get-UsnDeletedHistory $BamLookbackHrs
+    if ($usnRes.Wiped) {
+        Add-Finding 'USN' $usnRes.Wiped 35 -Level 'WARNING'
+    }
+    if ($usnRes.Red.Count -gt 0) {
+        Add-Finding 'USN' "Confirmed cheat/panel/injector deleted/renamed in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Red.Count)" 75 $usnRes.Red -Level 'CRITICAL'
+    }
+    if ($usnRes.Yellow.Count -gt 0) {
+        Add-Finding 'USN' "Recently deleted/renamed EXE/DLL/APK in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Yellow.Count)" 15 $usnRes.Yellow -Level 'WARNING'
+    }
+    Set-CheckStatus 'USN' 'Ran'
+} catch { Set-CheckStatus 'USN' 'Failed' }
+
+Write-Host "[*] Checking Prefetch & Recent shortcut history (last ${BamLookbackHrs}h)..." -ForegroundColor Cyan
+try {
+    $pfRes = Get-PrefetchAndRecentSuspects $BamLookbackHrs
+    if ($pfRes.Red.Count -gt 0) {
+        Add-Finding 'Prefetch' "Confirmed cheat/masqueraded history in Prefetch/Recent (last ${BamLookbackHrs}h): $($pfRes.Red.Count)" 75 $pfRes.Red -Level 'CRITICAL'
+    }
+    if ($pfRes.Yellow.Count -gt 0) {
+        Add-Finding 'Prefetch' "Prefetch wipe or recently deleted shortcut(s) (last ${BamLookbackHrs}h): $($pfRes.Yellow.Count)" 15 $pfRes.Yellow -Level 'WARNING'
+    }
+    Set-CheckStatus 'Prefetch' 'Ran'
+} catch { Set-CheckStatus 'Prefetch' 'Failed' }
+
+Write-Host "[*] Checking emulator & user folders for unsigned proxy DLLs..." -ForegroundColor Cyan
+try {
+    $proxyDlls = @(Get-WrongPathProxyDlls)
+    if ($proxyDlls.Count -gt 0) {
+        $pItems = @($proxyDlls | ForEach-Object { $_.Detail })
+        Add-Finding 'ProxyDll' "Unsigned proxy DLL(s) placed in wrong/emulator path: $($proxyDlls.Count)" 75 $pItems -Level 'CRITICAL'
+    }
+    Set-CheckStatus 'ProxyDll' 'Ran'
+} catch { Set-CheckStatus 'ProxyDll' 'Failed' }
 
 Write-Host "[*] Checking kernel test-signing, Secure Boot & loaded drivers..." -ForegroundColor Cyan
 try {
