@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.1 - ADB INSPECTOR, MOBILE/DMA/IMGUI & SELF-INTEGRITY)
+ UN_AntiCheat.ps1  (v5.2 - INJECT&CLOSE, CFG MACROS, PCA/DNS/7045/4616 & NET BYPASS)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -60,6 +60,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
+$script:Version              = '5.2'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -118,7 +119,6 @@ $AllowedApps = @(
     @{ Name='Spotify';        Signer='Spotify';              PathRegex='\\AppData\\Roaming\\Spotify\\' },
     @{ Name='Spotify Store';  Signer='(Microsoft|Windows Store|9E3C2D6E)'; PathRegex='^C:\\Program Files\\WindowsApps\\SpotifyAB' },
     @{ Name='Medal';          Signer='(Medal B\.V\.|MedalTV|Medal Inc\.|Medal\.tv|\bMedal\b)'; PathRegex='\\AppData\\Local\\Medal\\' },
-    @{ Name='Process Lasso';  Signer='Bitsum';               PathRegex='^C:\\Program Files\\Process Lasso\\' },
     @{ Name='OBS Studio';     Signer='(OBS Project|Hugh Bailey)'; PathRegex='obs-studio' },
     @{ Name='NVIDIA';         Signer='NVIDIA';               PathRegex='^C:\\(Program Files|Windows)\\' },
     @{ Name='AMD';            Signer='Advanced Micro Devices'; PathRegex='^C:\\(Program Files|Windows)\\' },
@@ -250,7 +250,7 @@ function Write-UnLogoFrame([string]$BlockColor = 'White', [string]$ShadowColor =
     $topBar = ' ' + $tl + ($hz * 3) + (' ' * 68) + ($hz * 3) + $tr
     $botBar = ' ' + $bl + ($hz * 3) + (' ' * 68) + ($hz * 3) + $br
     $welTxt = '  Welcome to'
-    $subTxt = 'F A M I L Y   |   ANTI-CHEAT v5.1  '
+    $subTxt = "F A M I L Y   |   ANTI-CHEAT v$($script:Version)  "
 
     Write-Host $topBar -ForegroundColor $FrameColor
     Write-Host (' ' + $vt) -NoNewline -ForegroundColor $FrameColor
@@ -267,7 +267,7 @@ function Write-UnLogoFrame([string]$BlockColor = 'White', [string]$ShadowColor =
 
 function Write-UnMissionNotice([switch]$ShowOfflineBadge) {
     $dot = [char]0x00B7
-    Write-Host (" Version 5.1  $dot  100% Offline  $dot  Read-Only Audit") -ForegroundColor Gray
+    Write-Host (" Version $($script:Version)  $dot  100% Offline  $dot  Read-Only Audit") -ForegroundColor Gray
     Write-Host ''
     Write-Host ' Trying to keep the Bangladesh Free Fire Community clean and fair.' -ForegroundColor White
     Write-Host ' Nothing flagged does NOT prove a player is fair, and a flag alone does NOT' -ForegroundColor Gray
@@ -1112,7 +1112,7 @@ function Wait-SingleDesktop {
 function Select-ScanMode {
     $forced = ''
     $vForce = Get-Variable -Name UN_ForceMode -Scope Global -ErrorAction SilentlyContinue
-    $vHard  = Get-Variable -Name hard -ErrorAction SilentlyContinue
+    $vHard  = Get-Variable -Name hard -Scope Global -ErrorAction SilentlyContinue
     if ($vForce -and $vForce.Value) {
         $forced = ([string]$vForce.Value).Trim().ToUpperInvariant()
     } elseif ($vHard -and $vHard.Value) {
@@ -2200,7 +2200,7 @@ function Wait-AdbDisabled([string]$AdbExe) {
 function Invoke-PreMatchAdbAudit {
     Write-Host ''
     Write-Host ('=' * 80) -ForegroundColor Cyan
-    Write-Host '  PRE-MATCH ANDROID-SIDE ADB INSPECTOR (v4.9)' -ForegroundColor White
+    Write-Host "  PRE-MATCH ANDROID-SIDE ADB INSPECTOR (v$($script:Version))" -ForegroundColor White
     Write-Host ('=' * 80) -ForegroundColor DarkCyan
     Write-Host '  Scans inside Emulator Android OS for: Cheat/Panel APKs, Modded Free Fire,' -ForegroundColor Gray
     Write-Host '  hidden KernelSU/Magisk/su Root, and Android Overlay permissions.' -ForegroundColor Gray
@@ -2304,6 +2304,30 @@ function Invoke-PreMatchAdbAudit {
             $ovOut = @(if ($ovRaw) { ($ovRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Error' -and $_ -notmatch $AndroidOverlayIgnoreRegex } })
             if ($ovOut.Count -gt 0) {
                 Add-Finding 'AndroidAdb' "Android overlay permission (SYSTEM_ALERT_WINDOW) granted to 3rd-party app(s) in [$ser]: $($ovOut.Count)" 30 $ovOut -Level 'WARNING'
+            }
+
+            # 5. /data/local/tmp executables, shared libs, scripts, or Frida artifacts
+            $tmpRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell ls -la /data/local/tmp 2>/dev/null") 8000
+            $tmpHits = @()
+            if ($tmpRaw) {
+                foreach ($tl in ($tmpRaw -split "`r?`n")) {
+                    $tl = $tl.Trim()
+                    if (-not $tl -or $tl -match '^total\s' -or $tl -match '\s\.\.?$') { continue }
+                    if ($tl -match '(?i)(frida|inject|cheat|bypass|hook|magisk|\.so\b|\.sh\b)' -or $tl -match '^-[rwx-]{2}x') {
+                        $tmpHits += $tl
+                    }
+                }
+            }
+            if ($tmpHits.Count -gt 0) {
+                Add-Finding 'AndroidAdb' "Suspicious executable/script/Frida artifact(s) in /data/local/tmp [$ser]: $($tmpHits.Count)" 70 $tmpHits -Level 'CRITICAL'
+            }
+
+            # 6. OBB & gameassetbundles stray config/lua/script tamper check
+            $obbCmd = 'for d in /sdcard/Android/obb/com.dts.freefire* /sdcard/Android/data/com.dts.freefire*/files/contentcache/Compulsory/android/gameassetbundles; do if [ -d "$d" ]; then find "$d" -maxdepth 3 -type f \( -name "*.cfg" -o -name "*.lua" -o -name "*.sh" -o -name "*.so" \) 2>/dev/null; fi; done'
+            $obbRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $obbCmd") 8000
+            $obbHits = @(if ($obbRaw) { ($obbRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^find:' } | Select-Object -Unique })
+            if ($obbHits.Count -gt 0) {
+                Add-Finding 'AndroidAdb' "Unauthorized .cfg/.lua/.sh/.so file(s) inside Free Fire OBB/AssetBundles [$ser]: $($obbHits.Count)" 75 $obbHits -Level 'CRITICAL'
             }
         }
 
@@ -2554,6 +2578,236 @@ function Invoke-DefenderThreatCheck {
     } catch {
         Add-Finding 'DefenderThreat' 'Defender threat history could not be read - NOT VERIFIED (0 points)' 0 -Level 'INFO'
     }
+}
+
+
+# ---------------------------------------------------------------
+# v5.2 DETECTION MODULES (DNS, 7045, CFG Macros, Interception, MouseCurve, PCA, 4616, NetBypass, UsbDetach)
+# ---------------------------------------------------------------
+function Get-DnsCacheSuspects {
+    $hits = @()
+    $badDomRx = '(?i)(^|\.)(keyauth\.(win|cc|uk)|auth\.gg|sellix\.io)$'
+    try {
+        foreach ($r in @(Get-DnsClientCache -ErrorAction Stop)) {
+            $eName = [string]$r.Entry
+            if ($eName -and $eName -match $badDomRx) {
+                $hits += "Cheat-panel auth domain in DNS cache: $eName (Data: $($r.Data))"
+            }
+        }
+    } catch { }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-RecentServiceInstalls {
+    $hits = @()
+    $since = (Get-Date).AddHours(-48)
+    $userPathRx = '(?i)(\\Temp\\|\\AppData\\|\\Downloads\\|\\Desktop\\|\\Public\\)'
+    $badSvcRx   = '(?i)(kdmapper|iqvw64e|eneio64|rtcore64|dbutil|gdrv|asrdrv|procexp152|windivert|interception|cheat|bypass|inject)'
+    try {
+        $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = $since } -ErrorAction Stop)
+        foreach ($e in $evts) {
+            $sName = ''; $sPath = ''
+            try { $sName = [string]$e.Properties[0].Value } catch { }
+            try { $sPath = [string]$e.Properties[1].Value } catch { }
+            $combined = "$sName | $sPath"
+            if ($sPath -match $userPathRx -or $combined -match $badSvcRx) {
+                $ts = $e.TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
+                $hits += "[$ts] Service/Driver installed: '$sName' -> $(Hide-User $sPath)"
+            }
+        }
+    } catch { }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-EmulatorKeymapScripts {
+    $basic = @()
+    $adv   = @()
+    $dirs = @(Get-BlueStacksDataDirs)
+    foreach ($d in $dirs) {
+        $uDir = Join-Path $d 'Engine\UserData\InputMapper\UserFiles'
+        if (-not (Test-Path -LiteralPath $uDir)) { continue }
+        foreach ($cfg in @(Get-ChildItem -LiteralPath $uDir -Filter 'com.dts.freefire*.cfg' -File -ErrorAction SilentlyContinue)) {
+            try {
+                $raw = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction Stop
+                if (-not $raw) { continue }
+                $scriptCnt = ([regex]::Matches($raw, '"Type"\s*:\s*"(Script|RepeatedTap)"')).Count
+                $hasLoop   = ($raw -match '(?i)(RepeatUntilKeyUp|\bloop\b|wait\s+\d+)')
+                if ($scriptCnt -gt 0) {
+                    $label = "$(Hide-User $cfg.FullName) (Script/RepeatedTap controls: $scriptCnt)"
+                    if ($scriptCnt -ge 2 -or $hasLoop) { $adv += $label } else { $basic += $label }
+                }
+            } catch { }
+        }
+    }
+    return [pscustomobject]@{ Basic = @($basic | Select-Object -Unique); Advanced = @($adv | Select-Object -Unique) }
+}
+
+function Get-InterceptionDriverSuspects {
+    $hits = @()
+    foreach ($svc in @('keyboard', 'mouse')) {
+        $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
+        try {
+            if (Test-Path -LiteralPath $regPath) {
+                $img = (Get-ItemProperty -LiteralPath $regPath -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+                if ($img -and $img -match '(?i)(keyboard\.sys|mouse\.sys|interception)') {
+                    $hits += "Interception kernel input driver detected: Services\$svc -> $img"
+                }
+            }
+        } catch { }
+    }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-ExtraMacroSuspects($Procs) {
+    $hits = @()
+    $macroProcRx = '(?i)^(AutoIt3|AutoIt3_x64|TinyTask|reWASD|reWASDService|XMouseButtonControl|Bloody|Bloody7|OscarEditor|MacroGamer)$'
+    foreach ($p in @($Procs)) {
+        if ($p.ProcessName -match $macroProcRx) {
+            $pp = ''; try { $pp = Hide-User $p.Path } catch { }
+            $hits += "Macro tool running: $($p.ProcessName).exe (PID $($p.Id)) $pp"
+        }
+    }
+    # Logitech G HUB Lua script check (only flags if actual Lua script hooks exist in settings.db / settings.json)
+    foreach ($lgFile in @((Join-Path $env:LOCALAPPDATA 'LGHUB\settings.db'), (Join-Path $env:LOCALAPPDATA 'LGHUB\settings.json'))) {
+        if ($lgFile -and (Test-Path -LiteralPath $lgFile)) {
+            try {
+                $fs = [System.IO.File]::Open($lgFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                $txt = $sr.ReadToEnd()
+                $sr.Close(); $fs.Close()
+                if ($txt -match '(EnablePrimaryMouseButtonEvents|MoveMouseRelative)') {
+                    $hits += "Logitech G HUB Lua macro script detected in $(Hide-User $lgFile) (EnablePrimaryMouseButtonEvents/MoveMouseRelative)"
+                }
+            } catch { }
+        }
+    }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-MouseCurveSuspects {
+    $hits = @()
+    # Standard Windows 10/11 default SmoothMouseXCurve & SmoothMouseYCurve (40 bytes)
+    $defX = '0000000000000000156E000000000000004001000000000029DC0300000000000000280000000000'
+    $defY = '0000000000000000FD11010000000000002404000000000000FC12000000000000C0BB0100000000'
+    try {
+        $mReg = Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Mouse' -ErrorAction Stop
+        if ($mReg.SmoothMouseXCurve -is [byte[]]) {
+            $hexX = ([BitConverter]::ToString($mReg.SmoothMouseXCurve)).Replace('-', '').ToUpperInvariant()
+            if ($hexX -ne $defX) { $hits += 'Modified Windows SmoothMouseXCurve registry matrix (possible Regedit FF mouse curve)' }
+        }
+        if ($mReg.SmoothMouseYCurve -is [byte[]]) {
+            $hexY = ([BitConverter]::ToString($mReg.SmoothMouseYCurve)).Replace('-', '').ToUpperInvariant()
+            if ($hexY -ne $defY) { $hits += 'Modified Windows SmoothMouseYCurve registry matrix (possible Regedit FF mouse curve)' }
+        }
+    } catch { }
+    try {
+        if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\rawaccel') {
+            $hits += 'RawAccel kernel mouse filter driver installed (Services\rawaccel)'
+        }
+    } catch { }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-PcaLaunchSuspects {
+    $crit = @()
+    $warn = @()
+    $pcaFile = 'C:\Windows\appcompat\pca\PcaAppLaunchDic.txt'
+    if (-not (Test-Path -LiteralPath $pcaFile)) { return [pscustomobject]@{ Critical = @(); Warning = @() } }
+    $cutoff = (Get-Date).AddHours(-48)
+    try {
+        foreach ($line in @(Get-Content -LiteralPath $pcaFile -ErrorAction Stop)) {
+            if ($line -notmatch '^(.+?)\|(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})') { continue }
+            $exePath = $Matches[1].Trim()
+            $dt = $null
+            try { $dt = [DateTime]::ParseExact($Matches[2], 'yyyy-MM-dd HH:mm:ss', $null) } catch { continue }
+            if ($dt -lt $cutoff) { continue }
+            $fn = [System.IO.Path]::GetFileName($exePath)
+            $ts = $dt.ToString('yyyy-MM-dd hh:mm tt')
+            if ($fn -match $CheatPanelNameRegex) {
+                $crit += "[PCA $ts] Cheat/Panel EXE executed: $(Hide-User $exePath)"
+            } elseif (Test-SystemBinaryMasquerade $exePath) {
+                $crit += "[PCA $ts] Masqueraded system binary executed: $(Hide-User $exePath)"
+            } elseif (-not (Test-Path -LiteralPath $exePath) -and $exePath -match '(?i)\\(Downloads|Desktop|Temp)\\') {
+                $warn += "[PCA $ts] Ran & DELETED EXE: $(Hide-User $exePath)"
+            }
+        }
+    } catch { }
+    return [pscustomobject]@{ Critical = @($crit | Select-Object -Unique); Warning = @($warn | Select-Object -Unique) }
+}
+
+function Get-ClockTamperSuspects {
+    $hits = @()
+    $since = (Get-Date).AddHours(-48)
+    $sysClockRx = '(?i)(svchost\.exe|lsass\.exe|vmtoolsd\.exe|VBoxService\.exe|w32tm\.exe|SystemSettings\.exe)$'
+    try {
+        $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4616; StartTime = $since } -ErrorAction Stop)
+        foreach ($e in $evts) {
+            $procName = ''
+            try { $procName = [string]$e.Properties[7].Value } catch { }
+            if ($procName -and $procName -notmatch $sysClockRx) {
+                $ts = $e.TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
+                $hits += "[$ts] System clock changed by non-system process: $(Hide-User $procName)"
+            }
+        }
+    } catch { }
+    return @($hits | Select-Object -Unique)
+}
+
+function Get-NetworkBypassSuspects($Procs) {
+    $crit = @()
+    $warn = @()
+    # 1. Hosts file check for Garena / Free Fire / anti-cheat blocks
+    $hostsPath = 'C:\Windows\System32\drivers\etc\hosts'
+    if (Test-Path -LiteralPath $hostsPath) {
+        try {
+            foreach ($hl in @(Get-Content -LiteralPath $hostsPath -ErrorAction Stop)) {
+                $t = $hl.Trim()
+                if (-not $t -or $t.StartsWith('#')) { continue }
+                if ($t -match '(?i)(garena|freefire|ff\.garena|anticheat|dts\.freefire)') {
+                    $crit += "Hosts file redirect/block: $t"
+                }
+            }
+        } catch { }
+    }
+    # 2. Fake Lag (Clumsy / NetLimiter / TMAC / WinDivert driver)
+    foreach ($p in @($Procs)) {
+        if ($p.ProcessName -match '(?i)^(clumsy|NetLimiter|NLClientApp|TMAC)$') {
+            $crit += "Fake-Lag / Network manipulation tool running: $($p.ProcessName).exe (PID $($p.Id))"
+        }
+    }
+    try {
+        $wd = @(Get-CimInstance Win32_SystemDriver -Filter "Name LIKE '%WinDivert%'" -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Running' })
+        foreach ($d in $wd) { $crit += "WinDivert packet-manipulation kernel driver ACTIVE: $($d.Name) ($($d.PathName))" }
+    } catch { }
+    # 3. System Proxy + MITM tool (Fiddler / Charles / mitmproxy)
+    try {
+        $inet = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+        if ($inet.ProxyEnable -eq 1) {
+            $mitm = @($Procs | Where-Object { $_.ProcessName -match '(?i)^(Fiddler|Charles|mitmproxy|mitmdump|mitmweb)$' })
+            if ($mitm.Count -gt 0) {
+                $names = ($mitm | Select-Object -ExpandProperty ProcessName -Unique) -join ', '
+                $warn += "System proxy ENABLED ($($inet.ProxyServer)) with MITM tool running: $names"
+            }
+        }
+    } catch { }
+    return [pscustomobject]@{ Critical = @($crit | Select-Object -Unique); Warning = @($warn | Select-Object -Unique) }
+}
+
+function Get-UsbDetachSuspects {
+    $hits = @()
+    $since = (Get-Date).AddHours(-2)
+    try {
+        $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Partition/Diagnostic'; Id = 1006; StartTime = $since } -ErrorAction Stop)
+        foreach ($e in $evts) {
+            $msg = ''
+            try { $msg = [string]$e.Message } catch { }
+            if ($msg -match '(?i)(USB|VHD|Virtual|Removable)') {
+                $ts = $e.TimeCreated.ToString('hh:mm:ss tt')
+                $hits += "[$ts] Removable/Virtual storage device event (Partition/Diagnostic 1006)"
+            }
+        }
+    } catch { }
+    return @($hits | Select-Object -First 5 -Unique)
 }
 
 # ---------------------------------------------------------------
@@ -2853,6 +3107,14 @@ $ahk = @($procs | Where-Object {
     return $false
 })
 if ($ahk.Count -gt 0) { Add-Finding 'Macro' "AutoHotkey running ($($ahk.Count) instance(s))" $W.AutoHotkey }
+$extraMacros = @(Get-ExtraMacroSuspects $procs)
+if ($extraMacros.Count -gt 0) {
+    Add-Finding 'Macro' "Macro / peripheral script tool(s) detected: $($extraMacros.Count)" 40 $extraMacros -Level 'WARNING'
+}
+$pLasso = @($procs | Where-Object { $_.ProcessName -match '(?i)^(ProcessLasso|ProcessGovernor)$' })
+if ($pLasso.Count -gt 0) {
+    Add-Finding 'SelfIntegrity' "Process Lasso running (can throttle/suspend scanner): $($pLasso.Count) process(es)" 35 @($pLasso | ForEach-Object { "$($_.ProcessName).exe (PID $($_.Id))" }) -Level 'WARNING'
+}
 Set-CheckStatus 'Macro' 'Ran'
 Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or $ldRoots.Count -gt 0 -or $memuRoots.Count -gt 0) { 'Ran' } else { 'Skipped' })
 
@@ -2974,6 +3236,92 @@ try {
 } catch { Set-CheckStatus 'PanelProcess' 'Failed' }
 
 
+
+# --- v5.2 Pre-Match Checks ---
+try {
+    $dnsHits = @(Get-DnsCacheSuspects)
+    if ($dnsHits.Count -gt 0) {
+        $hasUnsig = (@($prePanels).Count -gt 0)
+        $dPts = if ($hasUnsig) { 70 } else { 35 }
+        $dLvl = if ($hasUnsig) { 'CRITICAL' } else { 'WARNING' }
+        Add-Finding 'DnsCache' "Cheat-panel auth domain(s) in local DNS cache: $($dnsHits.Count)" $dPts $dnsHits -Level $dLvl
+    }
+    Set-CheckStatus 'DnsCache' 'Ran'
+} catch { Set-CheckStatus 'DnsCache' 'Failed' }
+
+try {
+    $svcHits = @(Get-RecentServiceInstalls)
+    if ($svcHits.Count -gt 0) {
+        Add-Finding 'ServiceInstall' "Suspicious service/driver installed (last 48h, Event 7045): $($svcHits.Count)" 80 $svcHits -Level 'CRITICAL'
+    }
+    Set-CheckStatus 'ServiceInstall' 'Ran'
+} catch { Set-CheckStatus 'ServiceInstall' 'Failed' }
+
+try {
+    $kmRes = Get-EmulatorKeymapScripts
+    if ($kmRes.Advanced.Count -gt 0) {
+        Add-Finding 'KeymapScript' "Advanced emulator .cfg keymap macro/loop script(s): $($kmRes.Advanced.Count)" 65 $kmRes.Advanced -Level 'CRITICAL'
+    }
+    if ($kmRes.Basic.Count -gt 0) {
+        Add-Finding 'KeymapScript' "Emulator .cfg keymap script/RepeatedTap found: $($kmRes.Basic.Count)" 40 $kmRes.Basic -Level 'WARNING'
+    }
+    Set-CheckStatus 'KeymapScript' 'Ran'
+} catch { Set-CheckStatus 'KeymapScript' 'Failed' }
+
+try {
+    $intHits = @(Get-InterceptionDriverSuspects)
+    if ($intHits.Count -gt 0) {
+        Add-Finding 'Interception' "Interception kernel input driver detected: $($intHits.Count)" 80 $intHits -Level 'CRITICAL'
+    }
+    Set-CheckStatus 'Interception' 'Ran'
+} catch { Set-CheckStatus 'Interception' 'Failed' }
+
+try {
+    $mcHits = @(Get-MouseCurveSuspects)
+    if ($mcHits.Count -gt 0) {
+        Add-Finding 'MouseCurve' "Modified Windows mouse curve / RawAccel detected: $($mcHits.Count)" 30 $mcHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'MouseCurve' 'Ran'
+} catch { Set-CheckStatus 'MouseCurve' 'Failed' }
+
+try {
+    $pcaRes = Get-PcaLaunchSuspects
+    if ($pcaRes.Critical.Count -gt 0) {
+        Add-Finding 'PcaLog' "Windows 11 PCA log matched cheat/masqueraded EXE (last 48h): $($pcaRes.Critical.Count)" 75 $pcaRes.Critical -Level 'CRITICAL'
+    }
+    if ($pcaRes.Warning.Count -gt 0) {
+        Add-Finding 'PcaLog' "Windows 11 PCA log shows ran & deleted user-folder EXE (last 48h): $($pcaRes.Warning.Count)" 20 $pcaRes.Warning -Level 'WARNING'
+    }
+    Set-CheckStatus 'PcaLog' 'Ran'
+} catch { Set-CheckStatus 'PcaLog' 'Failed' }
+
+try {
+    $clkHits = @(Get-ClockTamperSuspects)
+    if ($clkHits.Count -gt 0) {
+        Add-Finding 'ClockTamper' "System clock changed by non-system process (last 48h, Event 4616): $($clkHits.Count)" 45 $clkHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'ClockTamper' 'Ran'
+} catch { Set-CheckStatus 'ClockTamper' 'Failed' }
+
+try {
+    $nbRes = Get-NetworkBypassSuspects $procs
+    if ($nbRes.Critical.Count -gt 0) {
+        Add-Finding 'NetworkBypass' "Hosts Garena block or Fake-Lag / WinDivert detected: $($nbRes.Critical.Count)" 75 $nbRes.Critical -Level 'CRITICAL'
+    }
+    if ($nbRes.Warning.Count -gt 0) {
+        Add-Finding 'NetworkBypass' "Active MITM system proxy detected: $($nbRes.Warning.Count)" 40 $nbRes.Warning -Level 'WARNING'
+    }
+    Set-CheckStatus 'NetworkBypass' 'Ran'
+} catch { Set-CheckStatus 'NetworkBypass' 'Failed' }
+
+try {
+    $usbHits = @(Get-UsbDetachSuspects)
+    if ($usbHits.Count -gt 0) {
+        Add-Finding 'UsbDetach' "Removable USB / VHD storage activity in last 2h: $($usbHits.Count)" 25 $usbHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'UsbDetach' 'Ran'
+} catch { Set-CheckStatus 'UsbDetach' 'Failed' }
+
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
 # ---------------------------------------------------------------
@@ -3024,6 +3372,15 @@ $checks = [ordered]@{
     Prefetch          = 'Prefetch & Recent shortcut history (last 48h)'
     RecycleBin        = 'Recycle Bin deleted files (last 48h)'
     ProxyDll          = 'Unsigned proxy DLLs in wrong/emulator path'
+    DnsCache          = 'Local DNS cache (cheat-panel auth domains)'
+    ServiceInstall    = 'Recent service/driver installs (48h Event 7045)'
+    KeymapScript      = 'Emulator .cfg keymap scripts / RepeatedTap'
+    Interception      = 'Interception kernel input driver'
+    MouseCurve        = 'Windows mouse curve (Regedit FF) & RawAccel'
+    PcaLog            = 'Windows 11 PCA app launch log (48h)'
+    ClockTamper       = 'System clock tampering (48h Event 4616)'
+    NetworkBypass     = 'Hosts Garena block, MITM proxy & Fake-Lag'
+    UsbDetach         = 'Removable USB / VHD unmount trace (2h)'
 }
 
 function Write-RiskMeter([int]$RiskScore, [string]$StatusLabel, [string]$BadgeFg, [string]$BadgeBg) {
@@ -3434,7 +3791,7 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
 
     # Header
     [void]$sb.AppendLine('<div class="hdr">')
-    [void]$sb.AppendLine('<div class="brand">UNKNOWN FAMILY &middot; ANTI-CHEAT v5.1</div>')
+    [void]$sb.AppendLine("<div class=`"brand`">UNKNOWN FAMILY &middot; ANTI-CHEAT v$($script:Version)</div>")
     [void]$sb.AppendLine('<div class="sub">100% Offline &middot; Read-Only Audit &middot; Post-Match Audit Report</div>')
     [void]$sb.AppendLine('<div class="notice">Trying to keep the Bangladesh Free Fire Community clean and fair. Nothing flagged does NOT prove a player is fair, and a flag alone does NOT prove a player is a cheater. Enough solid proof is required before deciding fair or cheater - the final decision always rests with the Moderator.</div>')
     [void]$sb.AppendLine('</div>')
@@ -3761,7 +4118,11 @@ try {
                     $pn = [string]$ev.SourceEventArgs.NewEvent.ProcessName
                     $ppid = [int]$ev.SourceEventArgs.NewEvent.ProcessID
                     $base = [System.IO.Path]::GetFileNameWithoutExtension($pn)
-                    if ($base -match $LolBinRegex -and $ppid -ne $PID) {
+                    if ($base -match $CheatPanelNameRegex -and $ppid -ne $PID) {
+                        $cmd = ''
+                        try { $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$ppid" -ErrorAction SilentlyContinue).CommandLine } catch { }
+                        Add-Timeline 'CRITICAL' 'ProcessTrace' "Cheat/Panel process started mid-match (Inject & Close): $pn (PID $ppid) $cmd"
+                    } elseif ($base -match $LolBinRegex -and $ppid -ne $PID) {
                         $cmd = ''
                         try { $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$ppid" -ErrorAction SilentlyContinue).CommandLine } catch { }
                         Add-Timeline 'WARNING' 'ProcessTrace' "Risky LOLBin started mid-match: $pn (PID $ppid) $cmd"
