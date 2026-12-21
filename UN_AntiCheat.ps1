@@ -609,6 +609,37 @@ $script:DllFailStreak      = 0
 $script:WindowsAppsRoot    = ((Join-Path $env:ProgramFiles 'WindowsApps').TrimEnd('\')) + '\'
 $script:AppxRoots          = $null
 $script:AppxLoaded         = $false
+$script:FswRecentSeen      = @{}
+$script:RestartRequested   = $false
+
+function Reset-SessionState {
+    $script:Findings           = New-Object System.Collections.ArrayList
+    $script:AlertCount         = 0
+    $script:TimelineLog        = New-Object System.Collections.ArrayList
+    $script:MatchStartTime     = $null
+    $script:MatchEndTime       = $null
+    $script:TotalWatchdogScans = 0
+    $script:EmuInterruptions   = 0
+    $script:StallEvents        = 0
+    $script:StallSeconds       = 0
+    $script:EmuPids            = @()
+    $script:EmuEverSeen        = $false
+    $script:EmuState           = 'WAITING'
+    $script:ActiveEmuName      = 'None'
+    $script:LastTick           = Get-Date
+    $script:PreMatchTime       = $null
+    $script:PreMatchFlagged    = @()
+    $script:ScanTotalMs        = 0.0
+    $script:ScanMaxMs          = 0.0
+    $script:FswOverflows       = 0
+    $script:FswRecentSeen      = @{}
+    $script:DllEnumState       = 'NONE'
+    $script:DllFailStreak      = 0
+    $script:CheckStatus        = [ordered]@{}
+    $script:FileWatchers       = @()
+    $script:RestartRequested   = $false
+    try { [void][AcNative]::DisableQuickEdit() } catch { }
+}
 
 function Get-Now { (Get-Date).ToString('yyyy-MM-dd hh:mm:ss tt') }
 
@@ -1451,9 +1482,28 @@ function Get-ActiveAdbSuspects {
         $out += "Active process: $($p.ProcessName).exe (PID $($p.Id)) $(Hide-User $path)"
     }
     try {
-        $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -in @(5037, 5555) })
-        foreach ($l in $listeners) {
-            $out += "ADB listening port: $($l.LocalAddress):$($l.LocalPort) (PID $($l.OwningProcess))"
+        # Port 5037 (ADB daemon server) is always suspicious
+        $p5037 = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 5037 })
+        foreach ($l in $p5037) {
+            $pName = ''; try { $pName = (Get-Process -Id $l.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { }
+            $out += "ADB server port listening: $($l.LocalAddress):5037 (PID $($l.OwningProcess) $pName)"
+        }
+        # Port 5555: BlueStacks/MSI HD-Player.exe always binds 127.0.0.1:5555 internally even when ADB is OFF.
+        # Only flag if an Established connection is active on 5555, listening on non-loopback, or owned by a non-emulator process.
+        $emuNames = @('HD-Player', 'Bluestacks', 'dnplayer', 'LdVBoxHeadless', 'Ld9BoxHeadless', 'MEmuHeadless', 'MEmu', 'AndroidProcess', 'BstkSVC')
+        $l5555 = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq 5555 })
+        foreach ($l in $l5555) {
+            $pName = ''; try { $pName = (Get-Process -Id $l.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { }
+            $isLoopback = ($l.LocalAddress -eq '127.0.0.1' -or $l.LocalAddress -eq '::1')
+            $isEmu = ($emuNames -contains $pName)
+            if (-not $isLoopback -or -not $isEmu) {
+                $out += "ADB listening port: $($l.LocalAddress):5555 (PID $($l.OwningProcess) $pName)"
+            }
+        }
+        $est5555 = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq 5555 -or $_.RemotePort -eq 5555 })
+        foreach ($c in $est5555) {
+            $pName = ''; try { $pName = (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { }
+            $out += "ACTIVE ADB connection on port 5555: $($c.LocalAddress):$($c.LocalPort) <-> $($c.RemoteAddress):$($c.RemotePort) (PID $($c.OwningProcess) $pName)"
         }
     } catch { }
     return @($out | Select-Object -Unique)
@@ -2512,6 +2562,8 @@ function Invoke-DefenderThreatCheck {
 $script:CheckStatus = [ordered]@{}
 function Set-CheckStatus([string]$Name, [string]$State) { $script:CheckStatus[$Name] = $State }
 
+do {
+Reset-SessionState
 $sessionCode = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 10000)
 Show-Header 'LIVE SCAN STARTED'
 
@@ -2689,7 +2741,10 @@ try {
         Add-Finding 'DefenderState' ("Defender status: " + ($off -join ', ') + " (INFO only - 0 points)") 0 -Level 'INFO'
     }
     Set-CheckStatus 'DefenderState' 'Ran'
-} catch { Set-CheckStatus 'DefenderState' 'Failed' }
+} catch {
+    Add-Finding 'DefenderState' 'Defender status: Windows Defender service disabled or unavailable (INFO only - 0 points)' 0 -Level 'INFO'
+    Set-CheckStatus 'DefenderState' 'Ran'
+}
 
 # ---------------------------------------------------------------
 # 6. MULTI-EMULATOR INTEGRITY + CHEAT DETECTION
@@ -3297,10 +3352,188 @@ function Invoke-PostMatchRecheck {
     } catch { }
 }
 
-function Show-PostMatchReport($Integrity) {
+function ConvertTo-HtmlSafe([string]$Text) {
+    if ($null -eq $Text) { return '' }
+    return ($Text.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('"', '&quot;'))
+}
+
+function Get-ReportSeal($Integrity) {
+    try {
+        $preFlagged = @($script:PreMatchFlagged)
+        $alerts = @($script:TimelineLog |
+            Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
+            Sort-Object Time)
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append("UN51|$sessionCode|$($script:MatchStartTime.ToString('o'))|$($script:MatchEndTime.ToString('o'))|$score|$status|$($Integrity.Suspicious)|$($script:TotalWatchdogScans)|")
+        foreach ($f in $preFlagged) {
+            [void]$sb.Append("$($f.Level)|$($f.Category)|$($f.Detail)|$($f.Points)|$((@($f.Items) -join ';'));")
+        }
+        foreach ($e in $alerts) {
+            [void]$sb.Append("$($e.Time.ToString('HH:mm:ss'))|$($e.Level)|$($e.Category)|$($e.Message);")
+        }
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $hex = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '')
+        $sha.Dispose()
+        return ($hex.Substring(0, 4) + '-' + $hex.Substring(4, 4))
+    } catch {
+        return '0000-0000'
+    }
+}
+
+function Export-HtmlReport($Integrity, [string]$Seal) {
+    $preFlagged = @($script:PreMatchFlagged)
+    $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+    $preWarn    = @($preFlagged | Where-Object { $_.Level -eq 'WARNING'  }).Count
+    $alerts     = @($script:TimelineLog |
+        Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
+        Sort-Object Time)
+    $nCrit      = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+    $nWarn      = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
+    $anyFailed  = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
+    $avgMs      = if ($script:TotalWatchdogScans -gt 0) { [int]($script:ScanTotalMs / $script:TotalWatchdogScans) } else { 0 }
+    $durStr     = Format-Span ($script:MatchEndTime - $script:MatchStartTime)
+
+    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
+        $vClass = 'fail'; $vBadge = 'FAIL - RED'
+        $vMsg = 'Review required - verify flagged items &amp; proof below.'
+    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
+        $vClass = 'warn'; $vBadge = 'REVIEW - YELLOW'
+        $vMsg = 'Moderator judgment needed (or a check failed).'
+    } else {
+        $vClass = 'pass'; $vBadge = 'PASS - GREEN'
+        $vMsg = 'No issues found by the checks that ran.'
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
+    [void]$sb.AppendLine("<title>UNKNOWN FAMILY Anti-Cheat Report #$sessionCode</title>")
+    [void]$sb.AppendLine('<style>')
+    [void]$sb.AppendLine('body{margin:0;padding:24px;background:#0b1220;color:#e2e8f0;font-family:Consolas,Menlo,Monaco,monospace;font-size:13px;line-height:1.5}')
+    [void]$sb.AppendLine('.wrap{max-width:1040px;margin:0 auto}')
+    [void]$sb.AppendLine('.hdr{border:1px solid #334155;background:#0f172a;padding:18px 22px;border-radius:8px;margin-bottom:16px}')
+    [void]$sb.AppendLine('.brand{font-size:22px;font-weight:700;letter-spacing:4px;color:#fff;margin:0}')
+    [void]$sb.AppendLine('.sub{color:#94a3b8;font-size:12px;margin-top:4px}')
+    [void]$sb.AppendLine('.notice{color:#94a3b8;font-size:12px;margin-top:10px;border-top:1px solid #1e293b;padding-top:10px}')
+    [void]$sb.AppendLine('.verdict{padding:14px 18px;border-radius:8px;margin-bottom:16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;border:2px solid}')
+    [void]$sb.AppendLine('.verdict.fail{border-color:#ef4444;background:rgba(239,68,68,.12)}.verdict.warn{border-color:#eab308;background:rgba(234,179,8,.12)}.verdict.pass{border-color:#22c55e;background:rgba(34,197,94,.12)}')
+    [void]$sb.AppendLine('.pill{padding:4px 10px;border-radius:4px;font-weight:700;font-size:12px;display:inline-block}')
+    [void]$sb.AppendLine('.pill-crit{background:#dc2626;color:#fff}.pill-warn{background:#eab308;color:#0f172a}.pill-info{background:#06b6d4;color:#0f172a}.pill-pass{background:#16a34a;color:#fff}')
+    [void]$sb.AppendLine('.sec{border:1px solid #1e293b;background:#0f172a;border-radius:8px;padding:16px 20px;margin-bottom:16px}')
+    [void]$sb.AppendLine('.sec h2{margin:0 0 12px 0;font-size:13px;color:#fff;letter-spacing:1px;border-bottom:1px solid #1e293b;padding-bottom:6px}')
+    [void]$sb.AppendLine('.kv{display:grid;grid-template-columns:160px 1fr;gap:4px 12px}.k{color:#94a3b8}.v{color:#f8fafc}.seal{color:#38bdf8;font-weight:700}')
+    [void]$sb.AppendLine('.bar-bg{height:10px;background:#1e293b;border-radius:5px;overflow:hidden;margin:8px 0 14px 0;max-width:340px}.bar-fg{height:100%}')
+    [void]$sb.AppendLine('.finding{margin-bottom:12px;padding:10px 12px;border-radius:6px;background:#111c33;border-left:4px solid #64748b}')
+    [void]$sb.AppendLine('.finding.CRITICAL{border-left-color:#ef4444}.finding.WARNING{border-left-color:#eab308}.finding.INFO{border-left-color:#06b6d4}')
+    [void]$sb.AppendLine('.f-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700}.f-head.CRITICAL{color:#fca5a5}.f-head.WARNING{color:#fde047}.f-head.INFO{color:#67e8f9}')
+    [void]$sb.AppendLine('.f-items{margin:6px 0 0 18px;padding:0;color:#cbd5e1;word-break:break-all}.f-items li{margin:2px 0}')
+    [void]$sb.AppendLine('table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #1e293b}th{color:#94a3b8}')
+    [void]$sb.AppendLine('.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px 16px}')
+    [void]$sb.AppendLine('.chk{display:flex;justify-content:space-between;padding:3px 6px;border-bottom:1px solid #1e293b}.st-Ran{color:#22c55e}.st-Skipped{color:#64748b}.st-Failed{color:#ef4444;font-weight:700}')
+    [void]$sb.AppendLine('</style></head><body><div class="wrap">')
+
+    # Header
+    [void]$sb.AppendLine('<div class="hdr">')
+    [void]$sb.AppendLine('<div class="brand">UNKNOWN FAMILY &middot; ANTI-CHEAT v5.1</div>')
+    [void]$sb.AppendLine('<div class="sub">100% Offline &middot; Read-Only Audit &middot; Post-Match Audit Report</div>')
+    [void]$sb.AppendLine('<div class="notice">Trying to keep the Bangladesh Free Fire Community clean and fair. Nothing flagged does NOT prove a player is fair, and a flag alone does NOT prove a player is a cheater. Enough solid proof is required before deciding fair or cheater - the final decision always rests with the Moderator.</div>')
+    [void]$sb.AppendLine('</div>')
+
+    # Verdict
+    $vPill = if ($vClass -eq 'fail') { 'pill-crit' } elseif ($vClass -eq 'warn') { 'pill-warn' } else { 'pill-pass' }
+    [void]$sb.AppendLine("<div class=`"verdict $vClass`"><span class=`"pill $vPill`">$vBadge</span><span>$vMsg</span></div>")
+
+    # Section 1: Session Verification
+    [void]$sb.AppendLine('<div class="sec"><h2>1. SESSION VERIFICATION</h2><div class="kv">')
+    [void]$sb.AppendLine("<div class=`"k`">Session Code</div><div class=`"v`">#$sessionCode (must match pre-match scan)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Report Seal</div><div class=`"v seal`">#$Seal (SHA-256 anti-tamper seal - must match PowerShell screen)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Match Start</div><div class=`"v`">$($script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt'))</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Match End</div><div class=`"v`">$($script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt'))</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Duration</div><div class=`"v`">$durStr (hh:mm:ss)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Risk Score</div><div class=`"v`">$score / 100 ($status)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Watchdog Perf</div><div class=`"v`">$($script:TotalWatchdogScans) scans | avg $avgMs ms | max $([int]$script:ScanMaxMs) ms | FSW overflows: $($script:FswOverflows)</div>")
+    [void]$sb.AppendLine('</div>')
+    $barCol = if ($score -ge 60) { '#ef4444' } elseif ($score -ge 25) { '#eab308' } else { '#22c55e' }
+    $barPct = [Math]::Max(2, [Math]::Min(100, $score))
+    [void]$sb.AppendLine("<div class=`"bar-bg`"><div class=`"bar-fg`" style=`"width:${barPct}%;background:$barCol`"></div></div>")
+    [void]$sb.AppendLine('</div>')
+
+    # Section 2: Pre-Match Findings
+    [void]$sb.AppendLine('<div class="sec"><h2>2. PRE-MATCH FINDINGS (EXACT EVIDENCE)</h2>')
+    if ($preFlagged.Count -eq 0) {
+        [void]$sb.AppendLine('<div style="color:#22c55e">No pre-match flags detected.</div>')
+    } else {
+        foreach ($f in $preFlagged) {
+            $lbl = if ($checks.Contains($f.Category)) { $checks[$f.Category] } else { $f.Category }
+            $pCls = if ($f.Level -eq 'CRITICAL') { 'pill-crit' } elseif ($f.Level -eq 'WARNING') { 'pill-warn' } else { 'pill-info' }
+            $tagTxt = if ($f.Level -eq 'CRITICAL') { 'CRITICAL - RED' } elseif ($f.Level -eq 'WARNING') { 'WARNING - YELLOW' } else { 'INFO - CYAN' }
+            $headTxt = ConvertTo-HtmlSafe ("{0}: {1} (+{2})" -f $lbl, $f.Detail, $f.Points)
+            [void]$sb.AppendLine("<div class=`"finding $($f.Level)`"><div class=`"f-head $($f.Level)`"><span class=`"pill $pCls`">$tagTxt</span><span>$headTxt</span></div>")
+            $items = @($f.Items | Where-Object { $_ })
+            if ($items.Count -gt 0) {
+                [void]$sb.AppendLine('<ul class="f-items">')
+                foreach ($it in $items) {
+                    [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$it)) + '</li>')
+                }
+                [void]$sb.AppendLine('</ul>')
+            }
+            [void]$sb.AppendLine('</div>')
+        }
+    }
+    [void]$sb.AppendLine('</div>')
+
+    # Section 3: Scan Continuity
+    if ($Integrity.Suspicious) {
+        [void]$sb.AppendLine('<div class="sec"><h2>3. SCAN CONTINUITY</h2><div class="finding CRITICAL"><div class="f-head CRITICAL"><span class="pill pill-crit">CRITICAL - RED</span><span>TAMPERED - Process Suspension / Tampering Detected</span></div><ul class="f-items">')
+        foreach ($r in @($Integrity.Reasons)) {
+            [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$r)) + '</li>')
+        }
+        [void]$sb.AppendLine('</ul></div></div>')
+    }
+
+    # Section 4: Chronological Alerts
+    [void]$sb.AppendLine('<div class="sec"><h2>4. CHRONOLOGICAL ALERTS (DURING / AFTER THE MATCH)</h2>')
+    if ($alerts.Count -eq 0) {
+        [void]$sb.AppendLine('<div style="color:#22c55e">No mid-match alerts recorded.</div>')
+    } else {
+        [void]$sb.AppendLine('<table><thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Details</th></tr></thead><tbody>')
+        foreach ($e in $alerts) {
+            $pCls = if ($e.Level -eq 'CRITICAL') { 'pill-crit' } elseif ($e.Level -eq 'WARNING') { 'pill-warn' } else { 'pill-info' }
+            $tagTxt = if ($e.Level -eq 'CRITICAL') { 'CRITICAL' } elseif ($e.Level -eq 'WARNING') { 'WARNING' } else { 'INFO' }
+            [void]$sb.AppendLine("<tr><td style=`"white-space:nowrap`">$($e.Time.ToString('hh:mm:ss tt'))</td><td><span class=`"pill $pCls`">$tagTxt</span></td><td>$(ConvertTo-HtmlSafe $e.Category)</td><td style=`"word-break:break-all`">$(ConvertTo-HtmlSafe $e.Message)</td></tr>")
+        }
+        [void]$sb.AppendLine('</tbody></table>')
+    }
+    [void]$sb.AppendLine('</div>')
+
+    # Section 5: Checks Ran Summary
+    [void]$sb.AppendLine('<div class="sec"><h2>5. CHECKS RAN SUMMARY</h2><div class="grid">')
+    foreach ($k in $script:CheckStatus.Keys) {
+        $st = [string]$script:CheckStatus[$k]
+        [void]$sb.AppendLine("<div class=`"chk`"><span>$(ConvertTo-HtmlSafe $k)</span><span class=`"st-$st`">$st</span></div>")
+    }
+    [void]$sb.AppendLine('</div></div>')
+    [void]$sb.AppendLine('</div></body></html>')
+
+    $outDir = [Environment]::GetFolderPath('Desktop')
+    if (-not $outDir -or -not (Test-Path -LiteralPath $outDir)) { $outDir = $env:TEMP }
+    $fileName = "UN_Report_{0}_{1}.html" -f $sessionCode, (Get-Date -Format 'yyyyMMdd_HHmmss')
+    $outPath  = Join-Path $outDir $fileName
+    try {
+        [System.IO.File]::WriteAllText($outPath, $sb.ToString(), [System.Text.Encoding]::UTF8)
+        return $outPath
+    } catch {
+        $fallback = Join-Path $env:TEMP $fileName
+        [System.IO.File]::WriteAllText($fallback, $sb.ToString(), [System.Text.Encoding]::UTF8)
+        return $fallback
+    }
+}
+
+function Show-PostMatchReport($Integrity, [string]$Seal) {
     Show-Header 'POST-MATCH AUDIT REPORT'
     Write-Section '1. SESSION VERIFICATION'
     Write-Host ("  Session code : #$sessionCode   (must match the pre-match scan)") -ForegroundColor White
+    Write-Host ("  Report seal  : #$Seal   (matches exported HTML report)") -ForegroundColor Cyan
     Write-Host ("  Match start  : " + $script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Match end    : " + $script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -ForegroundColor White
     Write-Host ("  Duration     : " + (Format-Span ($script:MatchEndTime - $script:MatchStartTime)) + "  (hh:mm:ss)") -ForegroundColor Yellow
@@ -3355,7 +3588,7 @@ function Show-PostMatchReport($Integrity) {
     Write-Host ('  ' + $dTL + ($dHZ * 74) + $dTR) -ForegroundColor $vCol
     Write-Host ('  ' + $dVT + '  ') -NoNewline -ForegroundColor $vCol
     Write-Host " $bul $vBadge " -NoNewline -ForegroundColor $vFg -BackgroundColor $vBg
-    Write-Host ('  ' + $vMsg).PadRight(74 - 5 - $vBadge.Length) -NoNewline -ForegroundColor White
+    Write-Host ('  ' + $vMsg).PadRight([Math]::Max(1, (74 - 6 - $vBadge.Length))) -NoNewline -ForegroundColor White
     Write-Host $dVT -ForegroundColor $vCol
     Write-Host ('  ' + $dBL + ($dHZ * 74) + $dBR) -ForegroundColor $vCol
     Write-Host ''
@@ -3558,13 +3791,19 @@ try {
                     try {
                         $fp = [string]$fe.SourceEventArgs.FullPath
                         $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
-                        if ($WatchFileExts -contains $ext -and $fp -notmatch '(?i)\\(Cache|Code Cache|GPUCache|Crashpad|Logs|Service Worker|IndexedDB|Local Storage|Session Storage|WebStorage|ShaderCache|DXCache|NV_Cache|scoped_dir)\\') {
-                            $fSig = if (Test-Path -LiteralPath $fp) { Get-DllSignature $fp } else { $null }
-                            if ($fSig -and $fSig.Valid -and ($fSig.Signer -match $TrustedSignerRegex)) {
-                                # Ignore legitimately signed updates/installers from approved vendors
-                            } else {
-                                $sigLabel = if ($fSig -and $fSig.Valid) { "signed: $($fSig.Signer)" } elseif ($fSig) { "unsigned ($($fSig.Status))" } else { 'exited/deleted' }
-                                Add-Timeline 'WARNING' 'NewFiles' "File $verb mid-match [$sigLabel]: $(Hide-User $fp)"
+                        if ($WatchFileExts -contains $ext -and $fp -notmatch '(?i)\\(Cache|Code Cache|GPUCache|Crashpad|Logs|Service Worker|IndexedDB|Local Storage|Session Storage|WebStorage|ShaderCache|DXCache|NV_Cache|scoped_dir)\\' -and $fp -notmatch '(?i)\\__PSScriptPolicyTest_[^\\]+\.ps1$') {
+                            $dedupKey = "$verb|$($fp.ToLowerInvariant())"
+                            $nowFsw = Get-Date
+                            $lastSeen = $script:FswRecentSeen[$dedupKey]
+                            if (-not $lastSeen -or (($nowFsw - $lastSeen).TotalSeconds -ge 5)) {
+                                $script:FswRecentSeen[$dedupKey] = $nowFsw
+                                $fSig = if (Test-Path -LiteralPath $fp) { Get-DllSignature $fp } else { $null }
+                                if ($fSig -and $fSig.Valid -and ($fSig.Signer -match $TrustedSignerRegex)) {
+                                    # Ignore legitimately signed updates/installers from approved vendors
+                                } else {
+                                    $sigLabel = if ($fSig -and $fSig.Valid) { "signed: $($fSig.Signer)" } elseif ($fSig) { "unsigned ($($fSig.Status))" } else { 'exited/deleted' }
+                                    Add-Timeline 'WARNING' 'NewFiles' "File $verb mid-match [$sigLabel]: $(Hide-User $fp)"
+                                }
                             }
                         }
                     } catch { }
@@ -3612,5 +3851,51 @@ try {
     if ($integrity.Suspicious) {
         Add-Timeline 'CRITICAL' 'Integrity' ('Process Suspension / Tampering Detected: ' + ($integrity.Reasons -join ' '))
     }
-    Show-PostMatchReport $integrity
+    $reportSeal = Get-ReportSeal $integrity
+    Show-PostMatchReport $integrity $reportSeal
 }
+
+# Post-match action bar: [E] Export HTML | [R] Clear & Restart | [X/Enter] Exit
+$hzBar = ([string]([char]0x2500)) * 76
+$dotCh = [char]0x00B7
+Write-Host ('  ' + $hzBar) -ForegroundColor DarkGray
+Write-Host '  ' -NoNewline
+Write-Host '[E]' -NoNewline -ForegroundColor White
+Write-Host ' Export HTML Report to Desktop   ' -NoNewline -ForegroundColor Gray
+Write-Host "$dotCh   " -NoNewline -ForegroundColor DarkGray
+Write-Host '[R]' -NoNewline -ForegroundColor White
+Write-Host ' Clear & Restart Scan   ' -NoNewline -ForegroundColor Gray
+Write-Host "$dotCh   " -NoNewline -ForegroundColor DarkGray
+Write-Host '[X / Enter]' -NoNewline -ForegroundColor White
+Write-Host ' Exit' -ForegroundColor Gray
+Write-Host ('  ' + $hzBar) -ForegroundColor DarkGray
+
+$exportedOnce = $false
+while ($true) {
+    try {
+        $k = [Console]::ReadKey($true)
+        $ch = [char]::ToUpperInvariant($k.KeyChar)
+        if ($ch -eq 'E') {
+            try {
+                $savedPath = Export-HtmlReport $integrity $reportSeal
+                Write-Host ("  [+] HTML Report exported: $savedPath  (Seal: #$reportSeal)") -ForegroundColor Green
+                if (-not $exportedOnce) {
+                    Write-Host '      Press [R] to Clear & Restart Scan, or [X / Enter] to Exit.' -ForegroundColor Gray
+                    $exportedOnce = $true
+                }
+            } catch {
+                Write-Host ("  [!] Export failed: $($_.Exception.Message)") -ForegroundColor Red
+            }
+        } elseif ($ch -eq 'R') {
+            $script:RestartRequested = $true
+            break
+        } elseif ($ch -eq 'X' -or $k.Key -eq [ConsoleKey]::Enter -or $k.Key -eq [ConsoleKey]::Escape) {
+            $script:RestartRequested = $false
+            break
+        }
+    } catch {
+        $script:RestartRequested = $false
+        break
+    }
+}
+} while ($script:RestartRequested)
