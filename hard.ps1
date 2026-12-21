@@ -5,6 +5,6 @@
  Includes: Multi-Monitor Check + Strict Allowlist + Pre-Match ADB Scan
 =====================================================================
 #>
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $global:UN_ForceMode = 'HARD'
-irm 'https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1' | iex
+irm ("https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=" + (Get-Date -UFormat %s)) | iex
