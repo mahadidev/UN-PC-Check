@@ -1,6 +1,6 @@
 # UN-PC-Check (`UN_AntiCheat.ps1`)
 
-**Unknown Family** (আমাদের Free Fire Discord কমিউনিটি)-র জন্য মূলত বানানো একটি open-source PC চেক টুল (v5.3)। Unknown Family এটি maintain করে, তবে চাইলে যে কেউ ব্যবহার করতে পারেন। ম্যাচ চলার সময় মডারেটর Discord screen share-এ ফলাফল দেখে অথবা এক্সপোর্ট করা অফলাইন HTML রিপোর্ট দেখে যাচাই করতে পারেন।
+**Unknown Family** (আমাদের Free Fire Discord কমিউনিটি)-র জন্য মূলত বানানো একটি open-source PC চেক টুল (v5.4.3)। Unknown Family এটি maintain করে, তবে চাইলে যে কেউ ব্যবহার করতে পারেন। ম্যাচ চলার সময় মডারেটর Discord screen share-এ ফলাফল দেখে অথবা এক্সপোর্ট করা অফলাইন HTML রিপোর্ট দেখে যাচাই করতে পারেন।
 
 **সাপোর্টেড ইমুলেটর:** BlueStacks 4/5, MSI App Player, LDPlayer (`dnplayer`, `LdVBoxHeadless`, `Ld9BoxHeadless`), MEmu, SmartGaGa
 
@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/9ddb5aa8-3361-46e6-8597-69e2c4ba823d
 * **[Ask Gemini](https://gemini.google.com/app)** (নিচের লেখাটি কপি করে পেস্ট করুন)
 
 ```text
-Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=5.4.3-dd6bad1 - Reply in simple Bangla. First, start with a clear 2-4 line summary at the very top stating whether it is safe to run, whether it harms my privacy or sends any data outside my PC, and whether it modifies any files or game memory. After that short summary, explain in detail what it checks, which checks are disabled, and answer any questions I have about it.
+Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=5.3 - Reply in simple Bangla. First, start with a clear 2-4 line summary at the very top stating whether it is safe to run, whether it harms my privacy or sends any data outside my PC, and whether it modifies any files or game memory. After that short summary, explain in detail what it checks, which checks are disabled, and answer any questions I have about it.
 ```
 
 AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`](https://github.com/mahadidev/UN-PC-Check/blob/main/UN_AntiCheat.ps1) ফাইলের পুরো কোড কপি করে পেস্ট করুন। মনে রাখবেন, AI-ও ভুল করতে পারে। সন্দেহ হলে রান না করে মডারেটরকে জানান।
@@ -54,14 +54,15 @@ KEY VERIFICATION RULES:
 
 ## কী কী চেক করে
 
-- **48-Hour Cleaner-Resistant Forensics:** গত ৪৮ ঘণ্টার মধ্যে ডিলিট করা বা রান করা সন্দেহজনক ফাইল (BAM, Recycle Bin `$I`, NTFS USN Journal, Prefetch, Recent শর্টকাট, **Windows 11 PCA Log**, এবং **ShimCache / AppCompatCache**)।
+- **48-Hour Cleaner-Resistant Forensics (Low-Noise):** গত ৪৮ ঘণ্টার মধ্যে ডিলিট করা বা রান করা সন্দেহজনক ফাইল (BAM, Recycle Bin `$I` + `$R` ডিজিটাল সিগনেচার যাচাই, Noise-Free NTFS USN Journal, Prefetch, Recent শর্টকাট, **Windows 11 PCA Log**, এবং **ShimCache / AppCompatCache**)।
 - **Fake / Masqueraded System Binaries ও Proxy DLLs:** ভুল পাথে চলা বা ডিলিট করা ভুয়া Windows ফাইল (`explorer.exe`, `svchost.exe`, `cmd.exe` ইত্যাদি) এবং ইমুলেটর/ইউজার ফোল্ডারে থাকা unsigned proxy DLL (`version.dll`, `dinput8.dll`, `d3d11.dll`, `dxgi.dll`, `opengl32.dll`)।
-- **Inject & Close + DNS Cache + Event 7045/4616:** রিয়েল-টাইম `Win32_ProcessStartTrace` (১ সেকেন্ডের প্যানেল), লোকাল DNS ক্যাশে চিট-প্যানেল অথেনটিকেশন ডোমেইন (`KeyAuth`/`AuthGG`/`Sellix`), গত ৪৮ ঘণ্টার নতুন সার্ভিস/ড্রাইভার ইনস্টল (`Event 7045`), এবং সিস্টেম ক্লক টেম্পারিং (`Event 4616`)।
+- **Inject & Close + Sticky Ghost Alert + DNS Cache + Event 7045/4616:** রিয়েল-টাইম `Win32_ProcessStartTrace` (র‍্যান্ডম নামের ১ সেকেন্ডের Short-Lived প্যানেল ও ইউজার-ফোল্ডার আনসাইনড EXE ক্যাচার), ম্যাচের মধ্যে ধরা পড়া প্যানেল বন্ধ/ডিলিট করলে স্থায়ী **`[CLOSED / HIDDEN]` / `[CLOSED & DELETED]` Ghost Alert**, লোকাল DNS ক্যাশে চিট-প্যানেল ডোমেইন (`KeyAuth`/`AuthGG`/`Sellix`), `Event 7045` সার্ভিস/ড্রাইভার ইনস্টল, এবং `Event 4616` ক্লক টেম্পারিং।
 - **Free Fire Macros, `.cfg` Scripts & Input Drivers:** BlueStacks/MSI `com.dts.freefire*.cfg` কী-ম্যাপ স্ক্রিপ্ট ও `RepeatedTap`, `Interception` কার্নেল ড্রাইভার (`keyboard.sys`/`mouse.sys`), AutoHotkey/reWASD/AutoIt/Bloody/Logitech G HUB Lua স্ক্রিপ্ট, এবং Windows `SmoothMouseXCurve`/`SmoothMouseYCurve` ("Regedit FF") + `RawAccel`।
 - **Memory Handles, Injected DLLs, Overlays & ImGui:** ইমুলেটরে `VM_READ`/`VM_WRITE`/`CREATE_THREAD`, সন্দেহজনক DLL ইনজেকশন, unsigned click-through overlay, ImGui চিট মেনু এবং `WDA_EXCLUDEFROMCAPTURE` হিডেন উইন্ডো।
 - **Network Bypass, Fake Lag & Remote Control:** `hosts` ফাইলে Garena/FreeFire ব্লক, MITM প্রক্সি (`Fiddler`/`Charles`/`mitmproxy`), Fake Lag (`clumsy`/`NetLimiter`/`TMAC`/`WinDivert`), এবং রিমোট ডেস্কটপ (`AnyDesk`/`TeamViewer`/`UltraViewer`)।
 - **Emulator Config, Active ADB & USB Unmount Trace:** BlueStacks/LDPlayer/MEmu/SmartGaGa কনফিগ ও `bluestacks.conf` SHA-256 হ্যাশ, আসল অ্যাক্টিভ ADB (`adb.exe`, পোর্ট `5037`, বা `5555`-এ অ্যাক্টিভ কানেকশন), মোবাইল USB/LAN লিংক, এবং গত ২ ঘণ্টার রিমুভেবল USB/VHD ডিটাচ লগ (`Event 1006`)।
-- **Offline HTML Export ও Anti-Tamper Seal:** ম্যাচ শেষে `E` চাপলে ডেস্কটপে কালার-কোডেড ডার্ক-থিম `.html` রিপোর্ট (SHA-256 **Report Seal** সহ) সেভ হয়, আর `R` চাপলে ক্লিয়ার হয়ে নতুন স্ক্যান শুরু হয়।
+- **Kernel / BIOS / DMA ও Low-Noise Verdict:** Test-Signing, `DISABLE_INTEGRITY_CHECKS`, **Kernel DEBUG (`bcdedit /debug on`)**, **Vulnerable Driver Blocklist OFF**, BYOVD ড্রাইভার ও **Xilinx FPGA DMA কার্ড** চেক; শুধু `CRITICAL` থাকলেই `FAIL - RED` হয় (সাধারণ হলুদ `WARNING` যোগ হয়ে ফেয়ার প্লেয়ারদের লাল দেখায় না)।
+- **Offline HTML Export ও Anti-Tamper Seal:** ম্যাচ শেষে `E` চাপলে ডেস্কটপে কালার-কোডেড ডার্ক-থিম `.html` রিপোর্ট (**Script Version**, **SHA-256**, **Windows Build** ও **Report Seal** সহ) সেভ হয়, আর `R` চাপলে ক্লিয়ার হয়ে নতুন স্ক্যান শুরু হয়।
 
 ## কীভাবে রান করবেন
 
