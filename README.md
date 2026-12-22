@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/9ddb5aa8-3361-46e6-8597-69e2c4ba823d
 * **[Ask Gemini](https://gemini.google.com/app)** (নিচের লেখাটি কপি করে পেস্ট করুন)
 
 ```text
-Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=5.3-be330b9 - Reply in simple Bangla. First, start with a clear 2-4 line summary at the very top stating whether it is safe to run, whether it harms my privacy or sends any data outside my PC, and whether it modifies any files or game memory. After that short summary, explain in detail what it checks, which checks are disabled, and answer any questions I have about it.
+Please fetch and audit this PowerShell script directly from the URL without using cached data: https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=5.4.1-29447bd - Reply in simple Bangla. First, start with a clear 2-4 line summary at the very top stating whether it is safe to run, whether it harms my privacy or sends any data outside my PC, and whether it modifies any files or game memory. After that short summary, explain in detail what it checks, which checks are disabled, and answer any questions I have about it.
 ```
 
 AI লিংকটি খুলতে না পারলে [`UN_AntiCheat.ps1`](https://github.com/mahadidev/UN-PC-Check/blob/main/UN_AntiCheat.ps1) ফাইলের পুরো কোড কপি করে পেস্ট করুন। মনে রাখবেন, AI-ও ভুল করতে পারে। সন্দেহ হলে রান না করে মডারেটরকে জানান।
