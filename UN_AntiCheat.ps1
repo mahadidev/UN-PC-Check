@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.3 - SHIMCACHE, APK CERT/OBB TS, CHECK-ERRORS & v5.2.1 FIXES)
+ UN_AntiCheat.ps1  (v5.4.1 - SHORT-LIVED TRACE, GHOST ALERT, STALL REVIEW & AUDIT META)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -62,7 +62,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.4'
+$script:Version              = '5.4.1'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -3267,13 +3267,8 @@ try {
     Set-CheckStatus 'CaptureHidden' 'Ran'
 } catch { Set-CheckStatus 'CaptureHidden' 'Failed' }
 
-try {
-    $chromeFlags = @(Get-ChromeFlagSuspects)
-    if ($chromeFlags.Count -gt 0) {
-        Add-Finding 'ChromeFlags' "Risky Chrome startup flag(s) detected: $($chromeFlags.Count)" 60 $chromeFlags -Level 'CRITICAL'
-    }
-    Set-CheckStatus 'ChromeFlags' 'Ran'
-} catch { Set-CheckStatus 'ChromeFlags' 'Failed' }
+# ChromeFlags check disabled in v5.4.1 to avoid false positives from developer tools and normal extensions.
+Set-CheckStatus 'ChromeFlags' 'Skipped'
 
 try {
     $rcTools = @(Get-RemoteControlSuspects)
@@ -3791,7 +3786,7 @@ function Invoke-WatchdogScan {
     if ($scanSw.Elapsed.TotalSeconds -gt $StallThresholdSec) {
         $script:StallEvents++
         $script:StallSeconds += $scanSw.Elapsed.TotalSeconds
-        Add-Timeline 'CRITICAL' 'Integrity' ("Watchdog scan was FROZEN/STALLED for {0:N0} seconds during scan #$tick" -f $scanSw.Elapsed.TotalSeconds)
+        Add-Timeline 'WARNING' 'Integrity' ("Watchdog scan stalled for {0:N0} seconds during scan #$tick (PC load, sleep, or possible pause - REVIEW)" -f $scanSw.Elapsed.TotalSeconds)
         $script:AlertCount++
     }
 }
@@ -3919,10 +3914,10 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
     $avgMs      = if ($script:TotalWatchdogScans -gt 0) { [int]($script:ScanTotalMs / $script:TotalWatchdogScans) } else { 0 }
     $durStr     = Format-Span ($script:MatchEndTime - $script:MatchStartTime)
 
-    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
+    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $score -ge 60) {
         $vClass = 'fail'; $vBadge = 'FAIL - RED'
         $vMsg = 'Review required - verify flagged items &amp; proof below.'
-    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
+    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
         $vClass = 'warn'; $vBadge = 'REVIEW - YELLOW'
         $vMsg = 'Moderator judgment needed (or a check failed).'
     } else {
@@ -3971,7 +3966,19 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
     # Section 1: Session Verification
     [void]$sb.AppendLine('<div class="sec"><h2>1. SESSION VERIFICATION</h2><div class="kv">')
     [void]$sb.AppendLine("<div class=`"k`">Session Code</div><div class=`"v`">#$sessionCode (must match pre-match scan)</div>")
+    $scriptSha = 'In-Memory (irm | iex)'
+    if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+        try { $scriptSha = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+    }
+    $osInfo = 'Unknown'
+    try {
+        $osObj = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $osInfo = "$($osObj.Caption) (Build $($osObj.BuildNumber))"
+    } catch { }
     [void]$sb.AppendLine("<div class=`"k`">Report Seal</div><div class=`"v seal`">#$Seal (SHA-256 anti-tamper seal - must match PowerShell screen)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Script Version</div><div class=`"v`">v$($script:Version)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Script SHA-256</div><div class=`"v`" style=`"word-break:break-all`">$(ConvertTo-HtmlSafe $scriptSha)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Windows Build</div><div class=`"v`">$(ConvertTo-HtmlSafe $osInfo)</div>")
     [void]$sb.AppendLine("<div class=`"k`">Match Start</div><div class=`"v`">$($script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt'))</div>")
     [void]$sb.AppendLine("<div class=`"k`">Match End</div><div class=`"v`">$($script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt'))</div>")
     [void]$sb.AppendLine("<div class=`"k`">Duration</div><div class=`"v`">$durStr (hh:mm:ss)</div>")
@@ -4009,7 +4016,7 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
 
     # Section 3: Scan Continuity
     if ($Integrity.Suspicious) {
-        [void]$sb.AppendLine('<div class="sec"><h2>3. SCAN CONTINUITY</h2><div class="finding CRITICAL"><div class="f-head CRITICAL"><span class="pill pill-crit">CRITICAL - RED</span><span>TAMPERED - Process Suspension / Tampering Detected</span></div><ul class="f-items">')
+        [void]$sb.AppendLine('<div class="sec"><h2>3. SCAN CONTINUITY</h2><div class="finding WARNING"><div class="f-head WARNING"><span class="pill pill-warn">WARNING - YELLOW</span><span>SCAN INTERRUPTION - REVIEW (PC sleep, high load, or pause)</span></div><ul class="f-items">')
         foreach ($r in @($Integrity.Reasons)) {
             [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$r)) + '</li>')
         }
@@ -4093,7 +4100,7 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
 
     if ($Integrity.Suspicious) {
         Write-Section '3. SCAN CONTINUITY'
-        Write-Badge 'CRITICAL' 'TAMPERED - Process Suspension / Tampering Detected' $Integrity.Reasons
+        Write-Badge 'WARNING' 'SCAN INTERRUPTION - REVIEW (PC sleep, high load, or pause)' $Integrity.Reasons
     }
 
     if ($alerts.Count -gt 0) {
@@ -4111,10 +4118,10 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
     $anyFailed = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
     $dTL = [char]0x2554; $dTR = [char]0x2557; $dBL = [char]0x255A; $dBR = [char]0x255D
     $dHZ = [string]([char]0x2550); $dVT = [string]([char]0x2551); $bul = [char]0x25CF
-    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $Integrity.Suspicious -or $score -ge 60) {
+    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $score -ge 60) {
         $vCol = 'Red'; $vBadge = 'FAIL - RED'; $vBg = 'Red'; $vFg = 'White'
         $vMsg = 'Review required - verify flagged items & proof above.'
-    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
+    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
         $vCol = 'Yellow'; $vBadge = 'REVIEW - YELLOW'; $vBg = 'Yellow'; $vFg = 'Black'
         $vMsg = 'Moderator judgment needed (or a check failed).'
     } else {
@@ -4261,17 +4268,9 @@ try {
         if ($gap -gt $StallThresholdSec) {
             $script:StallEvents++
             $script:StallSeconds += $gap
-            Add-Timeline 'CRITICAL' 'Integrity' "Watchdog was FROZEN for $([int]$gap) seconds (process suspended or PC slept) - resumed $(Get-Now)"
-            $script:AlertCount++
+            Add-Timeline 'WARNING' 'Integrity' "Scan interrupted for $([int]$gap) seconds (PC sleep, high load, or pause) - resumed $(Get-Now)"
             Clear-StatusLine
-            Write-AlertBlock @(
-                '!!!  WATCHDOG WAS FROZEN / SUSPENDED  !!!',
-                '',
-                "FROZEN FOR : $([int]$gap) seconds",
-                "RESUMED AT : $(Get-Now)",
-                "SESSION    : #$sessionCode",
-                'Possible process suspension or tampering (or the PC went to sleep).'
-            )
+            Write-Badge 'WARNING' "SCAN INTERRUPTION - REVIEW: paused for $([int]$gap)s (sleep/load/pause) - resumed $(Get-Now)"
         }
         $monoMs = $script:MonoClock.ElapsedMilliseconds
         $wallUtc = [DateTime]::UtcNow
