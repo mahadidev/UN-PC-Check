@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.4.3 - SIGNED RECYCLEBIN SKIP, SAFE-PATH HISTORY & NOISE-FREE USN)
+ UN_AntiCheat.ps1  (v5.4.4 - HOTFIX BLUESTACKS RECURSION HANG + LOW-NOISE HISTORY)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -62,7 +62,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.4.3'
+$script:Version              = '5.4.4'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -1321,7 +1321,13 @@ function Get-BlueStacksDataDirs {
         } catch { }
     }
     # 2. Standard ProgramData & all fixed drives fallback
-    foreach ($d in @(Get-BlueStacksDataDirs)) {
+    foreach ($d in @(
+        'C:\ProgramData\BlueStacks_nxt',
+        'C:\ProgramData\BlueStacks_msi5',
+        'C:\ProgramData\BlueStacks_nxt_cn',
+        'C:\ProgramData\BlueStacks',
+        'C:\ProgramData\BlueStacks_msi2'
+    )) {
         if (Test-Path -LiteralPath $d) { [void]$dirs.Add($d) }
     }
     foreach ($drv in @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
