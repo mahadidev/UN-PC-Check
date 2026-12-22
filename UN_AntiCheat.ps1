@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.4.1 - SHORT-LIVED TRACE, GHOST ALERT, STALL REVIEW & AUDIT META)
+ UN_AntiCheat.ps1  (v5.4.3 - SIGNED RECYCLEBIN SKIP, SAFE-PATH HISTORY & NOISE-FREE USN)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -62,7 +62,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.4.1'
+$script:Version              = '5.4.3'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -94,6 +94,8 @@ $BamIgnorePatterns = @(
     'AppData\\Local\\Discord\\app-', '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
 )
 $BamIgnoreRegex = '(?i)(' + ($BamIgnorePatterns -join '|') + ')'
+$BenignFileIgnoreRegex = '(?i)(MicrosoftEdgeUpdate|msedgewebview2|GoogleUpdate|Update\.exe|squirrel|setup|install|unins|redist|directx|dotnet|driver|mouse|keyboard|bluestacks|msi\s?app|ldplayer|memu|nvidia|geforce|amd|radeon|intel|realtek|steam|riot|valorant|epicgames|chrome|msedge|firefox|brave|opera|discord|obs-studio|obs64|medal|spotify|zoom|telegram|whatsapp|winrar|7z\d*|afterburner|rtss|lghub|razer|corsair|steelseries|dismhost|MpCmdRun|wixstdba|python-\d)'
+$SafeHistoryFolderRegex = '(?i)^[A-Z]:\\(Program Files( \(x86\))?|Windows|Riot Games|Steam|SteamLibrary|Epic Games|ProgramData\\(Microsoft|Package Cache|BlueStacks[^\\]*|MSI[^\\]*|NVIDIA[^\\]*|AMD|Intel))\\|\\AppData\\(Local\\(Programs|Packages|Discord|Google|Microsoft|Medal|Steam|EpicGamesLauncher|Riot Games|BraveSoftware|Opera Software|Mozilla|Spotify|Zoom|Telegram Desktop|WhatsApp|GitHubDesktop)|Roaming\\(Spotify|Discord|Zoom|Telegram Desktop|Microsoft|Mozilla))\\'
 
 # Defender exclusion rules
 $DefenderPlatformRegex   = '(?i)^[A-Z]:\\((Program Files( \(x86\))?|ProgramData)\\)?(BlueStacks[^\\]*|MSI App Player|LDPlayer[^\\]*|Microvirt|Steam|SteamLibrary|Epic Games|Riot Games)(\\|$)'
@@ -103,7 +105,7 @@ $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|
 # Path-less fallback restricted ONLY to protected Windows kernel/system processes
 $TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|svchost|MsMpEng|MpDefenderCoreService|DefenderSessionHelper|NisSrv|vmmem.*)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
-$TrustedSignerRegex   = '(?i)(^(Microsoft )?Windows Store package$|^Microsoft Windows OS Binary$|(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$))'
+$TrustedSignerRegex   = '(?i)(^(Microsoft )?Windows Store package$|^Microsoft Windows OS Binary$|(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve|Riot Games(,? Inc\.?)?|Epic Games(,? Inc\.?)?|Google LLC|Logitech[^,\"]*|Razer[^,\"]*|Corsair[^,\"]*|SteelSeries[^,\"]*|ASUSTeK[^,\"]*|Giga-Byte[^,\"]*|Realtek[^,\"]*|Spotify[^,\"]*|Brave Software[^,\"]*|Opera Norway[^,\"]*|Mozilla[^,\"]*|Telegram[^,\"]*|Zoom Video[^,\"]*|Adobe[^,\"]*|GitHub[^,\"]*|Python Software Foundation)"?(,|$))'
 
 # ---------------------------------------------------------------
 # ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
@@ -1760,7 +1762,7 @@ function Get-BamDeletedHistory([int]$LookbackHrs = 48) {
                     $red += "[BAM $ts] Ran & DELETED masqueraded Windows system EXE in WRONG path: $(Hide-User $winPath)"
                 } else {
                     # Skip noisy installers/updaters/Windows core temp unless cheat/masquerade
-                    if ($winPath -match "(?i)$ignoreRx") { continue }
+                    if ($winPath -match "(?i)$ignoreRx" -or $winPath -match $BenignFileIgnoreRegex -or $winPath -match $SafeHistoryFolderRegex) { continue }
                     if ($winPath -match '(?i)^[A-Z]:\\Windows\\(WinSxS|SoftwareDistribution|servicing|Installer|System32\\DriverStore)\\') { continue }
                     if ($winPath -match '(?i)\\AppData\\Local\\Temp\\(ns[a-z0-9]+\.tmp|is-[a-z0-9]+\.tmp|_MEI\d+|RarSFX|7zS|scoped_dir)') { continue }
                     $yellow += "[BAM $ts] Ran & DELETED EXE (last 48h): $(Hide-User $winPath)"
@@ -1821,8 +1823,14 @@ function Get-RecycleBinDeletedHistory([int]$LookbackHrs = 48) {
                 } elseif ($isProxy) {
                     $red += "[RecycleBin $ts] Deleted proxy DLL from non-system path: $(Hide-User $origPath)"
                 } else {
-                    if ($origPath -match "(?i)$ignoreRx") { continue }
-                    $yellow += "[RecycleBin $ts] Deleted executable/DLL/archive (last 48h): $(Hide-User $origPath)"
+                    if ($origPath -match "(?i)$ignoreRx" -or $origPath -match $BenignFileIgnoreRegex -or $origPath -match $SafeHistoryFolderRegex) { continue }
+                    # Verify companion $R file digital signature in Recycle Bin: skip validly signed legitimate binaries
+                    $rFile = Join-Path $f.DirectoryName ('$R' + $f.Name.Substring(2))
+                    if (Test-Path -LiteralPath $rFile) {
+                        $rSig = Get-DllSignature $rFile
+                        if ($rSig -and $rSig.Valid) { continue }
+                    }
+                    $yellow += "[RecycleBin $ts] Deleted unsigned executable/DLL/archive (last 48h): $(Hide-User $origPath)"
                 }
             } catch { }
         }
@@ -1883,9 +1891,11 @@ function Get-UsnDeletedHistory([int]$LookbackHrs = 48) {
             } elseif ($isProxy) {
                 $yellow += "[USN $tsTxt] $act proxy DLL (verify if cheat sideload): $fname"
             } else {
-                if ($fname -match "(?i)$ignoreRx") { continue }
-                if ($fname -match '(?i)\.(exe|dll|sys|apk|ahk)$') {
-                    $yellow += "[USN $tsTxt] $act file (last 48h): $fname"
+                if ($fname -match "(?i)$ignoreRx" -or $fname -match $BenignFileIgnoreRegex) { continue }
+                # Pathless generic .exe/.dll deletes in USN are overwhelmingly app auto-updates;
+                # deleted user-folder EXEs are already caught with full paths by BAM/RecycleBin/PCA/ShimCache.
+                if ($fname -match '(?i)\.(sys|apk|ahk)$') {
+                    $yellow += "[USN $tsTxt] $act driver/script/APK (last 48h): $fname"
                 }
             }
         }
@@ -1947,7 +1957,7 @@ function Get-PrefetchAndRecentSuspects([int]$LookbackHrs = 48) {
                         $red += "[Recent $ts] $tag cheat/panel file: $(Hide-User $tgt)"
                     } elseif ($isMasq) {
                         $red += "[Recent $ts] Masqueraded Windows system EXE in WRONG path: $(Hide-User $tgt)"
-                    } elseif ($isDel -and ($tgt -match '(?i)\.(exe|dll|sys|apk|ahk|bat|ps1)$') -and ($tgt -notmatch "(?i)$ignoreRx")) {
+                    } elseif ($isDel -and ($tgt -match '(?i)\.(exe|dll|sys|apk|ahk|bat|ps1)$') -and ($tgt -notmatch "(?i)$ignoreRx") -and ($tgt -notmatch $BenignFileIgnoreRegex) -and ($tgt -notmatch $SafeHistoryFolderRegex)) {
                         $yellow += "[Recent $ts] Recently opened & DELETED file (last 48h): $(Hide-User $tgt)"
                     }
                 } catch { }
@@ -2051,17 +2061,20 @@ function Get-SuspiciousPanelProcs {
             $sig = Get-DllSignature $pPath
             if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
                 $isTampered = ($sig.Status -eq 'HashMismatch')
-                $lvl = if ($isTampered) { 'CRITICAL' } else { 'WARNING' }
-                $pts = if ($isTampered) { 60 } else { 30 }
-                $why = if ($isTampered) { 'Modified/tampered binary (HashMismatch)' } else { 'Unsigned process running (any path)' }
-                $out += [pscustomobject]@{
-                    Key    = "unsignedany:$($p.ProcessName):$($p.Id):$start"
-                    Name   = $p.ProcessName
-                    ProcId = $p.Id
-                    Path   = $pPath
-                    Level  = $lvl
-                    Points = $pts
-                    Detail = "${why}: '$($p.ProcessName).exe' (PID $($p.Id)) [$($sig.Status)] [$(Hide-User $pPath)]"
+                $isInstalledSafeDir = ($pPath -match '(?i)^[A-Z]:\\(Program Files( \(x86\))?|Riot Games|Steam|SteamLibrary|Epic Games|Windows)\\')
+                if ($isTampered -or (-not $isInstalledSafeDir)) {
+                    $lvl = if ($isTampered) { 'CRITICAL' } else { 'WARNING' }
+                    $pts = if ($isTampered) { 60 } else { 30 }
+                    $why = if ($isTampered) { 'Modified/tampered binary (HashMismatch)' } else { 'Unsigned process running (user/non-standard path)' }
+                    $out += [pscustomobject]@{
+                        Key    = "unsignedany:$($p.ProcessName):$($p.Id):$start"
+                        Name   = $p.ProcessName
+                        ProcId = $p.Id
+                        Path   = $pPath
+                        Level  = $lvl
+                        Points = $pts
+                        Detail = "${why}: '$($p.ProcessName).exe' (PID $($p.Id)) [$($sig.Status)] [$(Hide-User $pPath)]"
+                    }
                 }
             }
         }
@@ -2794,7 +2807,7 @@ function Get-PcaLaunchSuspects {
                 $crit += "[PCA $ts] Cheat/Panel EXE executed: $(Hide-User $exePath)"
             } elseif (Test-SystemBinaryMasquerade $exePath) {
                 $crit += "[PCA $ts] Masqueraded system binary executed: $(Hide-User $exePath)"
-            } elseif (-not (Test-Path -LiteralPath $exePath) -and $exePath -match '(?i)\\(Downloads|Desktop|Temp)\\') {
+            } elseif (-not (Test-Path -LiteralPath $exePath) -and $exePath -match '(?i)\\(Downloads|Desktop|Temp)\\' -and ($exePath -notmatch $BenignFileIgnoreRegex)) {
                 $warn += "[PCA $ts] Ran & DELETED EXE: $(Hide-User $exePath)"
             }
         }
@@ -2924,7 +2937,7 @@ function Get-ShimCacheSuspects {
                         $crit += "[ShimCache $ts] Cheat/Panel EXE in AppCompatCache: $(Hide-User $cleanPath)"
                     } elseif ($cleanPath -and (Test-SystemBinaryMasquerade $cleanPath)) {
                         $crit += "[ShimCache $ts] Masqueraded system binary in AppCompatCache: $(Hide-User $cleanPath)"
-                    } elseif ($isRecent -and $cleanPath -match '(?i)^[A-Z]:\\.*\\(Downloads|Desktop|Temp)\\.+\.exe$' -and -not (Test-Path -LiteralPath $cleanPath)) {
+                    } elseif ($isRecent -and $cleanPath -match '(?i)^[A-Z]:\\.*\\(Downloads|Desktop|Temp)\\.+\.exe$' -and -not (Test-Path -LiteralPath $cleanPath) -and ($cleanPath -notmatch $BenignFileIgnoreRegex)) {
                         $warn += "[ShimCache $ts] Deleted user-folder EXE in AppCompatCache: $(Hide-User $cleanPath)"
                     }
                 }
@@ -3469,7 +3482,7 @@ try {
 $score       = [Math]::Min(100, [int](($script:Findings | Measure-Object Points -Sum).Sum))
 $hasCritical = (@($script:Findings | Where-Object { $_.Level -eq 'CRITICAL' }).Count -gt 0)
 $hasFailedCheck = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
-if     ($hasCritical -or $score -ge 60) { $status = 'FAIL';   $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
+if     ($hasCritical)                   { $status = 'FAIL';   $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
 elseif ($score -ge 25 -or $hasFailedCheck) { $status = 'REVIEW'; $level = 'WARNING';  $bg = 'Yellow'; $fg = 'Black' }
 else                                    { $status = 'PASS';   $level = 'CLEAN';    $bg = 'Green';  $fg = 'Black' }
 
@@ -3592,8 +3605,7 @@ function Write-FindingsList {
         }
         foreach ($f in $info) { $notes += ("{0}: {1}" -f $checks[$key], $f.Detail) }
     }
-    if ($flagged -eq 0) { Write-Badge 'CLEAN' 'No problems found by the checks that ran (see INFO notes).' }
-    foreach ($n in $notes) { Write-Badge 'INFO' $n }
+    if ($flagged -eq 0) { Write-Badge 'CLEAN' 'No issues found by the checks that ran.' }
 }
 
 Show-Header 'PRE-MATCH SCAN RESULT'
@@ -3914,7 +3926,7 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
     $avgMs      = if ($script:TotalWatchdogScans -gt 0) { [int]($script:ScanTotalMs / $script:TotalWatchdogScans) } else { 0 }
     $durStr     = Format-Span ($script:MatchEndTime - $script:MatchStartTime)
 
-    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $score -ge 60) {
+    if ($nCrit -gt 0 -or $preCrit -gt 0) {
         $vClass = 'fail'; $vBadge = 'FAIL - RED'
         $vMsg = 'Review required - verify flagged items &amp; proof below.'
     } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
@@ -3985,7 +3997,7 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
     [void]$sb.AppendLine("<div class=`"k`">Risk Score</div><div class=`"v`">$score / 100 ($status)</div>")
     [void]$sb.AppendLine("<div class=`"k`">Watchdog Perf</div><div class=`"v`">$($script:TotalWatchdogScans) scans | avg $avgMs ms | max $([int]$script:ScanMaxMs) ms | FSW overflows: $($script:FswOverflows)</div>")
     [void]$sb.AppendLine('</div>')
-    $barCol = if ($score -ge 60) { '#ef4444' } elseif ($score -ge 25) { '#eab308' } else { '#22c55e' }
+    $barCol = if ($preCrit -gt 0 -or $nCrit -gt 0) { '#ef4444' } elseif ($score -ge 25 -or $preWarn -gt 0 -or $nWarn -gt 0) { '#eab308' } else { '#22c55e' }
     $barPct = [Math]::Max(2, [Math]::Min(100, $score))
     [void]$sb.AppendLine("<div class=`"bar-bg`"><div class=`"bar-fg`" style=`"width:${barPct}%;background:$barCol`"></div></div>")
     [void]$sb.AppendLine('</div>')
@@ -4118,7 +4130,7 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
     $anyFailed = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
     $dTL = [char]0x2554; $dTR = [char]0x2557; $dBL = [char]0x255A; $dBR = [char]0x255D
     $dHZ = [string]([char]0x2550); $dVT = [string]([char]0x2551); $bul = [char]0x25CF
-    if ($nCrit -gt 0 -or $preCrit -gt 0 -or $score -ge 60) {
+    if ($nCrit -gt 0 -or $preCrit -gt 0) {
         $vCol = 'Red'; $vBadge = 'FAIL - RED'; $vBg = 'Red'; $vFg = 'White'
         $vMsg = 'Review required - verify flagged items & proof above.'
     } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
@@ -4164,7 +4176,7 @@ $script:LastMonoMs     = 0
 $script:LastWallUtc    = [DateTime]::UtcNow
 Add-Timeline 'INFO' 'Session' "Match watchdog STARTED automatically (session #$sessionCode, scan every ${WatchdogSeconds}s)"
 
-$preLevel         = if ($hasCritical -or $score -ge 60) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
+$preLevel         = if ($hasCritical) { 'CRITICAL' } elseif ($score -ge 25) { 'WARNING' } else { 'INFO' }
 $realFindingCount = @($script:Findings | Where-Object { $_.Level -ne 'INFO' }).Count
 Add-Timeline $preLevel 'PreMatch' "Pre-match scan result: $score / 100 ($status), $realFindingCount finding(s)"
 
