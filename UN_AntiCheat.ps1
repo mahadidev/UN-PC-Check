@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.2 - INJECT&CLOSE, CFG MACROS, PCA/DNS/7045/4616 & NET BYPASS)
+ UN_AntiCheat.ps1  (v5.3 - SHIMCACHE, APK CERT/OBB TS, CHECK-ERRORS & v5.2.1 FIXES)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
@@ -38,14 +38,16 @@
    - SELF-PROTECTION & CLOCK DRIFT: Detects untrusted write handles to scanner,
      system clock tampering (Stopwatch vs UTC), timeout-safe ADB execution, and
      BelowNormal priority so game FPS is unaffected.
- v5.1 UPGRADES
-   - 48H DELETED-FILE FORENSICS (ALL MODES): Checks BAM registry, Recycle Bin
-     ($I metadata), NTFS USN Journal (fast tail read), Prefetch & Recent .lnk
-     for recently deleted cheats/injectors/DLLs (YELLOW list; confirmed hits RED).
-   - SYSTEM BINARY MASQUERADE & WRONG-PATH CHECK: Flags fake/renamed system EXEs
-     (explorer.exe, svchost.exe, cmd.exe, etc.) running or deleted outside their
-     canonical Windows paths, plus unsigned proxy DLLs in emulator/user folders.
- v5.1 UPGRADES
+ v5.3 UPGRADES
+   - SHIMCACHE (AppCompatCache) FORENSICS: Decodes Windows 10/11 kernel
+     AppCompatCache registry stream (read-only, cleaner-resistant) for deleted
+     cheat loaders & masqueraded system binaries.
+   - ADB APK CERT & OBB TIMESTAMP AUDIT: Verifies Free Fire APK debuggable/
+     testkey signing cert digest, checks OBB/gameassetbundles recent timestamps,
+     fixes /data/local/tmp regex & OBB quoting, and adds SmartGaGa ADB paths.
+   - VISIBILITY & HARDENING: Global $script:CheckErrors tracking, USB Event 1006
+     XML model/serial extraction, FSW dedup pruning, try/finally handle safety.
+ v5.1 / v5.2 BASE
    - TIERED WATCHDOG (LOW FPS IMPACT): Splits live scans into Fast (5s),
      Medium (20s: handles/DLL/overlay/ImGui), and Slow (60s: kernel drivers).
    - WATCHDOG PROFILING & STALL FIX: Measures per-scan duration (avg/max ms),
@@ -60,7 +62,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.2'
+$script:Version              = '5.4'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -101,7 +103,7 @@ $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|
 # Path-less fallback restricted ONLY to protected Windows kernel/system processes
 $TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|svchost|MsMpEng|MpDefenderCoreService|DefenderSessionHelper|NisSrv|vmmem.*)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
-$TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Bitsum[^,\"\)]*|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$)'
+$TrustedSignerRegex   = '(?i)(^(Microsoft )?Windows Store package$|^Microsoft Windows OS Binary$|(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve)"?(,|$))'
 
 # ---------------------------------------------------------------
 # ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
@@ -110,9 +112,9 @@ $TrustedSignerRegex   = '(?i)(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windo
 $AllowlistMode = $false  # Set dynamically at startup (SOFT = $false, HARD = $true)
 $AllowedApps = @(
     @{ Name='Discord';        Signer='Discord Inc';          PathRegex='\\AppData\\Local\\Discord\\app-' },
-    @{ Name='Chrome';         Signer='Google LLC';           PathRegex='^C:\\Program Files( \(x86\))?\\Google\\Chrome\\' },
-    @{ Name='BlueStacks';     Signer='BlueStack';            PathRegex='^C:\\Program Files\\BlueStacks' },
-    @{ Name='MSI App Player'; Signer='(BlueStack|MICRO-STAR|\bMSI\b)'; PathRegex='^C:\\Program Files\\(BlueStacks_msi|MSI App Player)' },
+    @{ Name='Chrome';         Signer='Google LLC';           PathRegex='(^([A-Z]:\\Program Files( \(x86\))?)|\\AppData\\Local)\\Google\\Chrome\\' },
+    @{ Name='BlueStacks';     Signer='BlueStack';            PathRegex='^[A-Z]:\\(Program Files\\)?BlueStacks' },
+    @{ Name='MSI App Player'; Signer='(BlueStack|MICRO-STAR|\bMSI\b)'; PathRegex='^[A-Z]:\\(Program Files\\)?(BlueStacks_msi|MSI App Player)' },
     @{ Name='MSI Center';     Signer='MICRO-STAR INTERNATIONAL'; PathRegex='^C:\\Program Files( \(x86\))?\\MSI\\' },
     @{ Name='LDPlayer';       Signer='(XuanZhi|LDPlayer)';   PathRegex='LDPlayer' },
     @{ Name='MEmu';           Signer='Microvirt';            PathRegex='Microvirt' },
@@ -127,13 +129,14 @@ $AllowedApps = @(
 
 $RemoteControlRegex = '(?i)^(AnyDesk|TeamViewer.*|remoting_host|RustDesk|parsecd|parsec|UltraViewer.*|Supremo|scrcpy.*|vysor.*|airdroid.*|apowermirror.*|letsview.*|mobizen.*|spacedesk.*)$'
 $LolBinRegex        = '(?i)^(cmd|wscript|cscript|mshta|regsvr32|rundll32|powershell|pwsh|msiexec)$'
+$ShortLivedNoisyProcRegex = '(?i)^(conhost|backgroundtaskhost|svchost|dllhost|taskhostw|wmiprvse|searchprotocolhost|searchfilterhost|runtimebroker|smartscreen|consent|werfault|wermgr|compattelrunner|sppsvc|audiodg|tiworker|trustedinstaller|msiexec|rundll32|cmd|powershell|pwsh|reg|sc|net|net1|find|findstr|where|whoami|ping|timeout|choice|cscript|wscript|wevtutil|schtasks|tasklist|wuauclt|usocoreworker|mousocoreworker|musnotification|sihclient|mpcmdrun|msmpeng|nissrv|dismhost|cleanmgr|devicecensus|gamebarpresencewriter|crossdeviceresume|ctfmon|textinputhost|filecoauth|git|node|adb|hd-adb|nox_adb|notepad|chrome|msedge|firefox|opera|brave|discord|nvcontainer|nvdisplay\.container|nvidia.*|amdrsserv|obs64|medal|steam.*|explorer|sihost|fontdrvhost|dwm|csrss|lsass|services|smss|wininit|winlogon|spoolsv|searchindexer|taskmgr|wermgr|prevhost|pickerhost|openconsole|windowsterminal|hd-player|hd-frontend|hd-agent|bstksvc|dnplayer|memu.*|projecttitan|googleupdate|microsoftedgeupdate)$'
 $WatchFileExts      = @('.exe', '.dll', '.sys', '.bat', '.ps1', '.apk')
 
 # ---------------------------------------------------------------
 # KERNEL DRIVER & BYOVD INSPECTION SETTINGS
 # ---------------------------------------------------------------
 # Known vulnerable drivers commonly abused by kernel cheats (BYOVD)
-$ByovdDriverRegex = '(?i)^(iqvw64e|iqvw64|dbutil_2_3|ene|zam64|zamguard64|gdrv|rtcore64|atszio64|cpuz141|msio64|winring0x64|phymemx64|asio|hw|glckio2|ntiolib_x64)\.sys$'
+$ByovdDriverRegex = '(?i)^(iqvw64e|iqvw64|capcom|mhyprot|mhyprot2|mhyprot3|dbk64|dbk32|kprocesshacker|dbutil_2_3|ene|zam64|zamguard64|gdrv|rtcore64|atszio64|cpuz141|msio64|winring0x64|phymemx64|physmem|inpoutx64|winio64|asio|hw|glckio2|ntiolib_x64)\.sys$'
 
 # ---------------------------------------------------------------
 # LOADED-DLL INSPECTION SETTINGS
@@ -611,6 +614,13 @@ $script:AppxRoots          = $null
 $script:AppxLoaded         = $false
 $script:FswRecentSeen      = @{}
 $script:RestartRequested   = $false
+$script:CheckErrors        = New-Object System.Collections.ArrayList
+
+function Add-CheckError([string]$Check, [string]$Message) {
+    if (-not $Check) { $Check = 'Unknown' }
+    if (-not $Message) { $Message = 'Access denied or execution error' }
+    [void]$script:CheckErrors.Add([pscustomobject]@{ Check = $Check; Error = $Message })
+}
 
 function Reset-SessionState {
     $script:Findings           = New-Object System.Collections.ArrayList
@@ -638,6 +648,9 @@ function Reset-SessionState {
     $script:CheckStatus        = [ordered]@{}
     $script:FileWatchers       = @()
     $script:RestartRequested   = $false
+    $script:CheckErrors        = New-Object System.Collections.ArrayList
+    $script:MidMatchAlerts     = New-Object System.Collections.ArrayList
+    $script:ShortLivedSeen     = @{}
     try { [void][AcNative]::DisableQuickEdit() } catch { }
 }
 
@@ -707,10 +720,11 @@ function Test-Unsigned([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
     if ($script:SigCache.ContainsKey($Path)) { return $script:SigCache[$Path] }
     $bad = $true
-    if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
+    $sig = Get-DllSignature $Path
+    if ($sig.Valid -or $sig.Status -eq 'UnknownError') {
         $bad = $false
     } else {
-        try { $bad = ((Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status -ne 'Valid') } catch { $bad = $true }
+        $bad = $true
     }
     if ($bad -and ($Path -match $KnownUnsignedCefRegex)) { $bad = $false }
     $script:SigCache[$Path] = $bad
@@ -865,6 +879,15 @@ function Invoke-CheatAlert($S, [string]$Reason, [string]$Category) {
     $evTag = Get-FileEvidenceTag $S.Path ([int]$S.ProcId)
     $stamp = Get-Now
     $pathShown = Hide-User $S.Path
+    if ($null -eq $script:MidMatchAlerts) { $script:MidMatchAlerts = New-Object System.Collections.ArrayList }
+    [void]$script:MidMatchAlerts.Add([pscustomobject]@{
+        Category   = $Category
+        Name       = [string]$S.Name
+        ProcId     = [int]$S.ProcId
+        Path       = [string]$S.Path
+        DetectedAt = $stamp
+        Reason     = $Reason
+    })
     Add-Timeline 'CRITICAL' $Category "$Reason | $($S.Name) (PID $($S.ProcId)) | $pathShown | SHA-256 $hash$evTag"
     Write-AlertBlock @(
         '!!!  CHEAT ACTIVITY DETECTED MID-MATCH  !!!',
@@ -1296,7 +1319,7 @@ function Get-BlueStacksDataDirs {
         } catch { }
     }
     # 2. Standard ProgramData & all fixed drives fallback
-    foreach ($d in @('C:\ProgramData\BlueStacks_nxt','C:\ProgramData\BlueStacks_msi5','C:\ProgramData\BlueStacks_nxt_cn','C:\ProgramData\BlueStacks','C:\ProgramData\BlueStacks_msi2')) {
+    foreach ($d in @(Get-BlueStacksDataDirs)) {
         if (Test-Path -LiteralPath $d) { [void]$dirs.Add($d) }
     }
     foreach ($drv in @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
@@ -1404,9 +1427,9 @@ function Get-AllowedAppDllSuspects {
         foreach ($m in $mods) {
             $mp = $null; try { $mp = $m.FileName } catch { continue }
             if (-not $mp -or $mp -match '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\))\\') { continue }
-            if ($mp -match '(?i)\\(AppData\\Local\\Discord|AppData\\Roaming\\Spotify)\\') { continue }
+            if ($mp -match '(?i)\\(AppData\\Local\\Discord|AppData\\Local\\Google\\Chrome|AppData\\Roaming\\Spotify)\\') { continue }
             $sig = Get-DllSignature $mp
-            if (-not $sig.Valid) {
+            if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
                 $dn = [System.IO.Path]::GetFileName($mp)
                 $hits += "Unsigned DLL '$dn' loaded into $($t.ProcessName).exe (PID $($t.Id)) | $(Hide-User $mp)"
             }
@@ -1585,7 +1608,7 @@ function Get-ImGuiSuspects {
 }
 
 
-$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot|inject[eo]r|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|xenos|reclass|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff|stream[\s_-]?mode)'
+$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|auto[\s_-]?headshot|headshot|silent[\s_-]?aim|trigger[\s_-]?bot|no[\s_-]?recoil|inject[eo]r|extreme[\s_-]?injector|gh[\s_-]?injector|guidedhacking|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|artmoney|xenos|reclass|squalr|ksdumper|scylla|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff|stream[\s_-]?mode)'
 $ProxyDllNameRegex   = '(?i)^(version|d3d11|dxgi|winmm|opengl32|hid|dinput8|dbghelp|wsock32|msimg32)\.dll$'
 
 # Canonical Windows system binary paths - if any of these runs or is deleted from a DIFFERENT path, it is CRITICAL (RED)
@@ -1599,7 +1622,7 @@ $SystemBinaryCanonicalMap = @{
     'winlogon'              = '(?i)^[A-Z]:\\Windows\\System32\\winlogon\.exe$'
     'services'              = '(?i)^[A-Z]:\\Windows\\System32\\services\.exe$'
     'dwm'                   = '(?i)^[A-Z]:\\Windows\\System32\\dwm\.exe$'
-    'conhost'               = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\conhost\.exe$'
+    'conhost'               = '(?i)^[A-Z]:\\(Windows\\(System32|SysWOW64)\\conhost\.exe|Program Files\\WindowsApps\\Microsoft\.WindowsTerminal)'
     'taskhostw'             = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\taskhostw\.exe$'
     'sihost'                = '(?i)^[A-Z]:\\Windows\\System32\\sihost\.exe$'
     'ctfmon'                = '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\ctfmon\.exe$'
@@ -1685,7 +1708,7 @@ function Get-WrongPathProxyDlls {
             foreach ($f in $dlls) {
                 if ($f.Name -notmatch $ProxyDllNameRegex) { continue }
                 $sig = Get-DllSignature $f.FullName
-                if (-not $sig.Valid) {
+                if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
                     $out += [pscustomobject]@{
                         Path   = $f.FullName
                         Detail = "Unsigned proxy DLL in wrong/emulator path ('$($f.Name)'): [$(Hide-User $f.FullName)] ($($sig.Status))"
@@ -1965,7 +1988,7 @@ function Get-SuspiciousPanelProcs {
             $baseLc = [System.IO.Path]::GetFileNameWithoutExtension($pPath).ToLowerInvariant()
             if ($SystemBinaryCanonicalMap.ContainsKey($baseLc) -and (Test-Path -LiteralPath $pPath)) {
                 $sysSig = Get-DllSignature $pPath
-                if (-not $sysSig.Valid -or ($sysSig.Signer -notmatch '(?i)Microsoft')) {
+                if ($sysSig.Status -ne 'UnknownError' -and (-not $sysSig.Valid -or ($sysSig.Signer -notmatch '(?i)Microsoft'))) {
                     $out += [pscustomobject]@{
                         Key    = "tampered_sys:$($p.ProcessName):$($p.Id):$start"
                         Name   = $p.ProcessName
@@ -1996,7 +2019,7 @@ function Get-SuspiciousPanelProcs {
             }
         }
         # 1. Explicit cheat/panel keyword match (name, title, or FileVersionInfo - catches renamed panels)
-        if ($meta -match $CheatPanelNameRegex -and $p.ProcessName -notmatch '(?i)^(chrome|msedge|firefox|opera|brave|powershell|pwsh|WindowsTerminal|conhost|UN_AntiCheat)$') {
+        if ($meta -match $CheatPanelNameRegex -and $p.ProcessName -notmatch '(?i)^(chrome|msedge|firefox|opera|brave|powershell|pwsh|WindowsTerminal|conhost|UN_AntiCheat|notepad|explorer|Discord|Code|obs64|Telegram|WhatsApp|WinRAR|7zFM|Spotify|steamwebhelper)$') {
             $out += [pscustomobject]@{
                 Key    = "panelkw:$($p.ProcessName):$($p.Id):$start"
                 Name   = $p.ProcessName
@@ -2026,7 +2049,7 @@ function Get-SuspiciousPanelProcs {
                 continue
             }
             $sig = Get-DllSignature $pPath
-            if (-not $sig.Valid) {
+            if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
                 $isTampered = ($sig.Status -eq 'HashMismatch')
                 $lvl = if ($isTampered) { 'CRITICAL' } else { 'WARNING' }
                 $pts = if ($isTampered) { 60 } else { 30 }
@@ -2109,7 +2132,10 @@ function Find-AdbExecutable {
         'C:\Program Files\LDPlayer\LDPlayer9\adb.exe',
         'D:\LDPlayer\LDPlayer9\adb.exe',
         'C:\Program Files\Microvirt\MEmu\adb.exe',
-        'D:\Program Files\Microvirt\MEmu\adb.exe'
+        'D:\Program Files\Microvirt\MEmu\adb.exe',
+        'C:\Program Files (x86)\SmartGaGa\ProjectTitan\Engine\adb.exe',
+        'C:\Program Files\SmartGaGa\ProjectTitan\Engine\adb.exe',
+        'D:\SmartGaGa\ProjectTitan\Engine\adb.exe'
     )
     foreach ($c in ($candidates | Select-Object -Unique)) {
         if ($c -and (Test-Path -LiteralPath $c)) { return $c }
@@ -2283,10 +2309,31 @@ function Invoke-PreMatchAdbAudit {
                         $hOut = if ($hOutRaw) { ($hOutRaw -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1) } else { '' }
                         if ($hOut -match '^([0-9a-fA-F]{64})') { $apkHash = $Matches[1].Substring(0, 16) + '...' }
                     }
-                    if ($installer -ne 'com.android.vending') {
-                        Add-Finding 'AndroidAdb' "Sideloaded / non-Play-Store Free Fire APK [$ff] (installer=$installer | sha256=$apkHash)" 25 @("$ff | installer=$installer | path=$apkPath") -Level 'WARNING'
+                    $dumpOut = Invoke-ExeTimeout $adbExe ("-s $ser shell dumpsys package $ff") 10000
+                    $certFp = ''; $isDebuggable = $false; $lastUpdDt = $null
+                    if ($dumpOut) {
+                        if ($dumpOut -match 'flags=\[[^\]]*DEBUGGABLE') { $isDebuggable = $true }
+                        if ($dumpOut -match 'lastUpdateTime=(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})') {
+                            try { $lastUpdDt = [DateTime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $null) } catch { }
+                        }
+                        if ($dumpOut -match 'signatures=\[([0-9a-fA-F]+)') {
+                            $sigHex = $Matches[1]
+                            try {
+                                $sBytes = [System.Text.Encoding]::ASCII.GetBytes($sigHex.ToLowerInvariant())
+                                $shaObj = [System.Security.Cryptography.SHA256]::Create()
+                                $certFp = ([BitConverter]::ToString($shaObj.ComputeHash($sBytes))).Replace('-', '').Substring(0, 16)
+                                $shaObj.Dispose()
+                            } catch { }
+                        }
+                    }
+                    if ($isDebuggable) {
+                        Add-Finding 'AndroidAdb' "Tampered DEBUGGABLE Free Fire APK detected [$ff] (certFP=$certFp)" 85 @("$ff | DEBUGGABLE=true | installer=$installer | sha256=$apkHash") -Level 'CRITICAL'
+                    } elseif ($dumpOut -and $dumpOut -match '(?i)(CN=Android Debug|a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc)') {
+                        Add-Finding 'AndroidAdb' "Re-signed testkey/debug-key Free Fire APK detected [$ff] (certFP=$certFp)" 85 @("$ff | testkey/debug cert | installer=$installer | sha256=$apkHash") -Level 'CRITICAL'
+                    } elseif ($installer -ne 'com.android.vending') {
+                        Add-Finding 'AndroidAdb' "Sideloaded / non-Play-Store Free Fire APK [$ff] (installer=$installer | certFP=$certFp | sha256=$apkHash)" 25 @("$ff | installer=$installer | certFP=$certFp | path=$apkPath") -Level 'WARNING'
                     } else {
-                        Add-Finding 'AndroidAdb' "Free Fire APK verified from Play Store [$ff] (sha256=$apkHash)" 0 -Level 'INFO'
+                        Add-Finding 'AndroidAdb' "Free Fire APK verified from Play Store [$ff] (certFP=$certFp | sha256=$apkHash)" 0 -Level 'INFO'
                     }
                 }
             }
@@ -2306,14 +2353,14 @@ function Invoke-PreMatchAdbAudit {
                 Add-Finding 'AndroidAdb' "Android overlay permission (SYSTEM_ALERT_WINDOW) granted to 3rd-party app(s) in [$ser]: $($ovOut.Count)" 30 $ovOut -Level 'WARNING'
             }
 
-            # 5. /data/local/tmp executables, shared libs, scripts, or Frida artifacts
+            # 5. /data/local/tmp executables (owner/group/other x-bit), shared libs, scripts, or Frida artifacts
             $tmpRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell ls -la /data/local/tmp 2>/dev/null") 8000
             $tmpHits = @()
             if ($tmpRaw) {
                 foreach ($tl in ($tmpRaw -split "`r?`n")) {
                     $tl = $tl.Trim()
                     if (-not $tl -or $tl -match '^total\s' -or $tl -match '\s\.\.?$') { continue }
-                    if ($tl -match '(?i)(frida|inject|cheat|bypass|hook|magisk|\.so\b|\.sh\b)' -or $tl -match '^-[rwx-]{2}x') {
+                    if ($tl -match '(?i)(frida|inject|cheat|bypass|hook|magisk|\.so\b|\.sh\b)' -or $tl -match '^-[rwx-]{0,8}x') {
                         $tmpHits += $tl
                     }
                 }
@@ -2322,12 +2369,19 @@ function Invoke-PreMatchAdbAudit {
                 Add-Finding 'AndroidAdb' "Suspicious executable/script/Frida artifact(s) in /data/local/tmp [$ser]: $($tmpHits.Count)" 70 $tmpHits -Level 'CRITICAL'
             }
 
-            # 6. OBB & gameassetbundles stray config/lua/script tamper check
-            $obbCmd = 'for d in /sdcard/Android/obb/com.dts.freefire* /sdcard/Android/data/com.dts.freefire*/files/contentcache/Compulsory/android/gameassetbundles; do if [ -d "$d" ]; then find "$d" -maxdepth 3 -type f \( -name "*.cfg" -o -name "*.lua" -o -name "*.sh" -o -name "*.so" \) 2>/dev/null; fi; done'
+            # 6. OBB & gameassetbundles stray file + recent modification timestamp check (PS 5.1 safe quoting)
+            $obbCmd = "for d in /sdcard/Android/obb/com.dts.freefire* /sdcard/Android/data/com.dts.freefire*/files/contentcache/Compulsory/android/gameassetbundles; do if [ -d `$d ]; then find `$d -maxdepth 3 -type f \( -name '*.cfg' -o -name '*.lua' -o -name '*.sh' -o -name '*.so' \) 2>/dev/null; fi; done"
             $obbRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $obbCmd") 8000
             $obbHits = @(if ($obbRaw) { ($obbRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^find:' } | Select-Object -Unique })
             if ($obbHits.Count -gt 0) {
                 Add-Finding 'AndroidAdb' "Unauthorized .cfg/.lua/.sh/.so file(s) inside Free Fire OBB/AssetBundles [$ser]: $($obbHits.Count)" 75 $obbHits -Level 'CRITICAL'
+            }
+            $tsCmd = "for d in /sdcard/Android/obb/com.dts.freefire* /sdcard/Android/data/com.dts.freefire*/files/contentcache/Compulsory/android/gameassetbundles; do if [ -d `$d ]; then find `$d -maxdepth 3 -type f -mmin -180 2>/dev/null; fi; done"
+            $tsRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $tsCmd") 8000
+            $tsHits = @(if ($tsRaw) { ($tsRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^find:' } | Select-Object -First 10 -Unique })
+            $isRecentGameUpdate = ($lastUpdDt -and ((Get-Date) - $lastUpdDt).TotalMinutes -lt 190)
+            if ($tsHits.Count -gt 0 -and -not $isRecentGameUpdate) {
+                Add-Finding 'AndroidAdb' "Free Fire OBB/AssetBundle file(s) modified in last 3h without game update [$ser]: $($tsHits.Count)" 75 $tsHits -Level 'CRITICAL'
             }
         }
 
@@ -2354,14 +2408,17 @@ function Get-DllSignature([string]$Path) {
     $key = '{0}|{1}|{2}' -f $Path.ToLowerInvariant(), $fi.Length, $fi.LastWriteTimeUtc.Ticks
     if ($script:DllSigCache.ContainsKey($key)) { return $script:DllSigCache[$key] }
     $status = 'UnknownError'; $signer = ''
-    if ($TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
-        $status = 'Valid'; $signer = 'Windows Store package'
-    } else {
-        try {
-            $sg = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
-            $status = [string]$sg.Status
-            if ($sg.SignerCertificate) { $signer = [string]$sg.SignerCertificate.Subject }
-        } catch { }
+    try {
+        $sg = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        $status = [string]$sg.Status
+        if ($sg.SignerCertificate) { $signer = [string]$sg.SignerCertificate.Subject }
+        if ($status -eq 'Valid' -and -not $signer -and $sg.IsOSBinary) { $signer = 'Microsoft Windows OS Binary' }
+    } catch { }
+    if (($status -ne 'Valid' -or -not $signer) -and $TrustWindowsApps -and (Test-WindowsAppsPath $Path)) {
+        $status = 'Valid'
+        if (-not $signer) {
+            $signer = if ($Path -match '(?i)\\WindowsApps\\Microsoft\.') { 'Microsoft Windows Store package' } else { 'Windows Store package' }
+        }
     }
     $info = [pscustomobject]@{ Exists = $true; Valid = ($status -eq 'Valid'); Status = $status; Signer = $signer; Hash = $null }
     $script:DllSigCache[$key] = $info
@@ -2611,6 +2668,11 @@ function Get-RecentServiceInstalls {
             try { $sPath = [string]$e.Properties[1].Value } catch { }
             $combined = "$sName | $sPath"
             if ($sPath -match $userPathRx -or $combined -match $badSvcRx) {
+                $cleanExe = ($sPath -replace '^"|".*$', '').Trim()
+                if ($cleanExe -and ($combined -notmatch $badSvcRx) -and (Test-Path -LiteralPath $cleanExe)) {
+                    $svSig = Get-DllSignature $cleanExe
+                    if ($svSig.Valid -and ($svSig.Signer -match $TrustedSignerRegex)) { continue }
+                }
                 $ts = $e.TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
                 $hits += "[$ts] Service/Driver installed: '$sName' -> $(Hide-User $sPath)"
             }
@@ -2670,15 +2732,20 @@ function Get-ExtraMacroSuspects($Procs) {
     # Logitech G HUB Lua script check (only flags if actual Lua script hooks exist in settings.db / settings.json)
     foreach ($lgFile in @((Join-Path $env:LOCALAPPDATA 'LGHUB\settings.db'), (Join-Path $env:LOCALAPPDATA 'LGHUB\settings.json'))) {
         if ($lgFile -and (Test-Path -LiteralPath $lgFile)) {
+            $fs = $null; $sr = $null
             try {
                 $fs = [System.IO.File]::Open($lgFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
                 $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
                 $txt = $sr.ReadToEnd()
-                $sr.Close(); $fs.Close()
                 if ($txt -match '(EnablePrimaryMouseButtonEvents|MoveMouseRelative)') {
                     $hits += "Logitech G HUB Lua macro script detected in $(Hide-User $lgFile) (EnablePrimaryMouseButtonEvents/MoveMouseRelative)"
                 }
-            } catch { }
+            } catch {
+                Add-CheckError 'Macro' ("Logitech G HUB read failed: " + $_.Exception.Message)
+            } finally {
+                if ($sr) { try { $sr.Dispose() } catch { } }
+                if ($fs) { try { $fs.Dispose() } catch { } }
+            }
         }
     }
     return @($hits | Select-Object -Unique)
@@ -2799,15 +2866,78 @@ function Get-UsbDetachSuspects {
     try {
         $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Partition/Diagnostic'; Id = 1006; StartTime = $since } -ErrorAction Stop)
         foreach ($e in $evts) {
-            $msg = ''
-            try { $msg = [string]$e.Message } catch { }
-            if ($msg -match '(?i)(USB|VHD|Virtual|Removable)') {
+            $model = ''; $mfg = ''; $serial = ''; $busType = ''
+            try {
+                $xml = [xml]$e.ToXml()
+                foreach ($d in @($xml.Event.EventData.Data)) {
+                    if ($d.Name -eq 'Model')        { $model   = [string]$d.'#text' }
+                    if ($d.Name -eq 'Manufacturer') { $mfg     = [string]$d.'#text' }
+                    if ($d.Name -eq 'SerialNumber') { $serial  = [string]$d.'#text' }
+                    if ($d.Name -eq 'BusType')      { $busType = [string]$d.'#text' }
+                }
+            } catch { }
+            $msg = ''; try { $msg = [string]$e.Message } catch { }
+            $combined = "$mfg $model $msg"
+            if ($busType -eq '7' -or $combined -match '(?i)(USB|VHD|Virtual|Removable)') {
                 $ts = $e.TimeCreated.ToString('hh:mm:ss tt')
-                $hits += "[$ts] Removable/Virtual storage device event (Partition/Diagnostic 1006)"
+                $devLabel = (($mfg.Trim() + ' ' + $model.Trim()).Trim())
+                if (-not $devLabel) { $devLabel = 'Removable/Virtual Drive' }
+                $serTag = if ($serial.Trim()) { " | SN:$($serial.Trim())" } else { '' }
+                $hits += "[$ts] Storage event (1006): $devLabel$serTag"
             }
         }
     } catch { }
     return @($hits | Select-Object -First 5 -Unique)
+}
+
+function Get-ShimCacheSuspects {
+    $crit = @()
+    $warn = @()
+    $cutoff = (Get-Date).AddHours(-48)
+    try {
+        $val = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCompatCache' -Name AppCompatCache -ErrorAction Stop).AppCompatCache
+        if (-not ($val -is [byte[]]) -or $val.Length -lt 64) {
+            return [pscustomobject]@{ Critical = @(); Warning = @() }
+        }
+        # Windows 10/11 ShimCache records start with ASCII signature '10ts' (0x31 0x30 0x74 0x73)
+        $len = $val.Length
+        $pos = [BitConverter]::ToInt32($val, 0)
+        if ($pos -lt 0 -or $pos -ge $len) { $pos = 0 }
+        $parsed = 0
+        while ($pos + 16 -lt $len -and $parsed -lt 1024) {
+            if ($val[$pos] -eq 0x31 -and $val[$pos+1] -eq 0x30 -and $val[$pos+2] -eq 0x74 -and $val[$pos+3] -eq 0x73) {
+                $entrySize = [BitConverter]::ToInt32($val, $pos + 8)
+                $pathLen   = [BitConverter]::ToUInt16($val, $pos + 12)
+                if ($entrySize -le 0 -or ($pos + 12 + $entrySize) -gt $len) { break }
+                if ($pathLen -gt 4 -and $pathLen -lt 1024 -and ($pos + 14 + $pathLen + 8) -le $len) {
+                    $rawPath = [System.Text.Encoding]::Unicode.GetString($val, $pos + 14, $pathLen)
+                    $cleanPath = ($rawPath -replace '^\\\?\?\\', '').Trim()
+                    $ft = [BitConverter]::ToInt64($val, $pos + 14 + $pathLen)
+                    $dt = $null
+                    if ($ft -gt 116444736000000000) {
+                        try { $dt = [DateTime]::FromFileTime($ft) } catch { }
+                    }
+                    $fn = ''; try { $fn = [System.IO.Path]::GetFileName($cleanPath) } catch { }
+                    $isRecent = ($dt -and $dt -ge $cutoff)
+                    $ts = if ($dt) { $dt.ToString('yyyy-MM-dd hh:mm tt') } else { 'unknown' }
+                    if ($fn -and $fn -match $CheatPanelNameRegex) {
+                        $crit += "[ShimCache $ts] Cheat/Panel EXE in AppCompatCache: $(Hide-User $cleanPath)"
+                    } elseif ($cleanPath -and (Test-SystemBinaryMasquerade $cleanPath)) {
+                        $crit += "[ShimCache $ts] Masqueraded system binary in AppCompatCache: $(Hide-User $cleanPath)"
+                    } elseif ($isRecent -and $cleanPath -match '(?i)^[A-Z]:\\.*\\(Downloads|Desktop|Temp)\\.+\.exe$' -and -not (Test-Path -LiteralPath $cleanPath)) {
+                        $warn += "[ShimCache $ts] Deleted user-folder EXE in AppCompatCache: $(Hide-User $cleanPath)"
+                    }
+                }
+                $pos += 12 + $entrySize
+                $parsed++
+            } else {
+                $pos++
+            }
+        }
+    } catch {
+        Add-CheckError 'ShimCache' ("AppCompatCache read failed: " + $_.Exception.Message)
+    }
+    return [pscustomobject]@{ Critical = @($crit | Select-Object -First 10 -Unique); Warning = @($warn | Select-Object -First 10 -Unique) }
 }
 
 # ---------------------------------------------------------------
@@ -2942,6 +3072,9 @@ try {
     if ($sso -match '(?i)\bDISABLE_INTEGRITY_CHECKS\b') {
         Add-Finding 'TestSigning' 'Driver Signature Enforcement is OFF (DISABLE_INTEGRITY_CHECKS) - unsigned kernel drivers allowed!' 60 -Level 'CRITICAL'
     }
+    if ($sso -match '(?i)(^|\s)DEBUG(\s|=|$)') {
+        Add-Finding 'TestSigning' 'Windows Kernel DEBUG mode is ON (bcdedit /debug on) - commonly enabled for kernel/BIOS cheat loaders!' 60 -Level 'CRITICAL'
+    }
     Set-CheckStatus 'TestSigning' 'Ran'
 } catch { Set-CheckStatus 'TestSigning' 'Failed' }
 
@@ -2964,7 +3097,9 @@ try {
     }
     try {
         $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name 'VulnerableDriverBlocklistEnable' -ErrorAction Stop).VulnerableDriverBlocklistEnable
-        Add-Finding 'KernelDriver' "VulnerableDriverBlocklistEnable = $vdb (INFO only)" 0 -Level 'INFO'
+        if ($null -ne $vdb -and [int]$vdb -eq 0) {
+            Add-Finding 'KernelDriver' 'Microsoft Vulnerable Driver Blocklist is OFF (0) - commonly disabled for kdmapper/BYOVD kernel panels' 30 -Level 'WARNING'
+        }
     } catch { }
     try {
         $fpga = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "DeviceID LIKE 'PCI\\VEN_10EE%'" -ErrorAction SilentlyContinue)
@@ -3320,7 +3455,18 @@ try {
         Add-Finding 'UsbDetach' "Removable USB / VHD storage activity in last 2h: $($usbHits.Count)" 25 $usbHits -Level 'WARNING'
     }
     Set-CheckStatus 'UsbDetach' 'Ran'
-} catch { Set-CheckStatus 'UsbDetach' 'Failed' }
+} catch { Add-CheckError 'UsbDetach' $_.Exception.Message; Set-CheckStatus 'UsbDetach' 'Failed' }
+
+try {
+    $shimRes = Get-ShimCacheSuspects
+    if ($shimRes.Critical.Count -gt 0) {
+        Add-Finding 'ShimCache' "ShimCache (AppCompatCache) matched cheat/masqueraded EXE: $($shimRes.Critical.Count)" 75 $shimRes.Critical -Level 'CRITICAL'
+    }
+    if ($shimRes.Warning.Count -gt 0) {
+        Add-Finding 'ShimCache' "ShimCache (AppCompatCache) shows deleted recent user-folder EXE(s): $($shimRes.Warning.Count)" 20 $shimRes.Warning -Level 'WARNING'
+    }
+    Set-CheckStatus 'ShimCache' 'Ran'
+} catch { Add-CheckError 'ShimCache' $_.Exception.Message; Set-CheckStatus 'ShimCache' 'Failed' }
 
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
@@ -3381,6 +3527,7 @@ $checks = [ordered]@{
     ClockTamper       = 'System clock tampering (48h Event 4616)'
     NetworkBypass     = 'Hosts Garena block, MITM proxy & Fake-Lag'
     UsbDetach         = 'Removable USB / VHD unmount trace (2h)'
+    ShimCache         = 'ShimCache (AppCompatCache) execution history'
 }
 
 function Write-RiskMeter([int]$RiskScore, [string]$StatusLabel, [string]$BadgeFg, [string]$BadgeBg) {
@@ -3707,6 +3854,26 @@ function Invoke-PostMatchRecheck {
             Add-Timeline 'CRITICAL' 'EventLog' "System log was CLEARED at $($e.TimeCreated.ToString('hh:mm:ss tt')) (Event 104)  [post-match re-check]"
         }
     } catch { }
+    # Sticky Ghost Alert verification: check if any mid-match CRITICAL process/file was closed or deleted before match end
+    if ($script:MidMatchAlerts -and $script:MidMatchAlerts.Count -gt 0) {
+        $ghostSeen = @{}
+        foreach ($a in $script:MidMatchAlerts) {
+            if ($a.ProcId -le 0 -and -not $a.Path) { continue }
+            $gKey = "$($a.Name)|$($a.ProcId)|$($a.Path)".ToLowerInvariant()
+            if ($ghostSeen.ContainsKey($gKey)) { continue }
+            $ghostSeen[$gKey] = $true
+            $procGone = ($a.ProcId -gt 0) -and (-not (Get-Process -Id $a.ProcId -ErrorAction SilentlyContinue))
+            $fileGone = ($a.Path) -and (-not (Test-Path -LiteralPath $a.Path))
+            $pShown = if ($a.Path) { Hide-User $a.Path } else { '(no path)' }
+            if ($procGone -and $fileGone) {
+                Add-Timeline 'CRITICAL' 'GhostAlert' "[CLOSED & DELETED after detection at $($a.DetectedAt)] $($a.Name) (PID $($a.ProcId)) was closed and its file was DELETED before match end: $pShown"
+            } elseif ($fileGone) {
+                Add-Timeline 'CRITICAL' 'GhostAlert' "[FILE DELETED after detection at $($a.DetectedAt)] $($a.Name) file was DELETED before match end: $pShown"
+            } elseif ($procGone) {
+                Add-Timeline 'CRITICAL' 'GhostAlert' "[CLOSED / HIDDEN after detection at $($a.DetectedAt)] $($a.Name) (PID $($a.ProcId)) was closed/hidden before match end: $pShown"
+            }
+        }
+    }
 }
 
 function ConvertTo-HtmlSafe([string]$Text) {
@@ -3721,7 +3888,8 @@ function Get-ReportSeal($Integrity) {
             Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
             Sort-Object Time)
         $sb = New-Object System.Text.StringBuilder
-        [void]$sb.Append("UN51|$sessionCode|$($script:MatchStartTime.ToString('o'))|$($script:MatchEndTime.ToString('o'))|$score|$status|$($Integrity.Suspicious)|$($script:TotalWatchdogScans)|")
+        $verTag = "UN$($script:Version -replace '\.','')"
+        [void]$sb.Append("$verTag|$sessionCode|$($script:MatchStartTime.ToString('o'))|$($script:MatchEndTime.ToString('o'))|$score|$status|$($Integrity.Suspicious)|$($script:TotalWatchdogScans)|")
         foreach ($f in $preFlagged) {
             [void]$sb.Append("$($f.Level)|$($f.Category)|$($f.Detail)|$($f.Points)|$((@($f.Items) -join ';'));")
         }
@@ -3870,6 +4038,13 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
         [void]$sb.AppendLine("<div class=`"chk`"><span>$(ConvertTo-HtmlSafe $k)</span><span class=`"st-$st`">$st</span></div>")
     }
     [void]$sb.AppendLine('</div></div>')
+    if ($script:CheckErrors.Count -gt 0) {
+        [void]$sb.AppendLine('<div class="sec"><h2>CHECK ERRORS / ACCESS DENIED</h2><ul class="f-items">')
+        foreach ($ce in $script:CheckErrors) {
+            [void]$sb.AppendLine('<li><strong>' + (ConvertTo-HtmlSafe $ce.Check) + ':</strong> ' + (ConvertTo-HtmlSafe $ce.Error) + '</li>')
+        }
+        [void]$sb.AppendLine('</ul></div>')
+    }
     [void]$sb.AppendLine('</div></body></html>')
 
     $outDir = [Environment]::GetFolderPath('Desktop')
@@ -3926,6 +4101,10 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
         foreach ($e in $alerts) { Write-TimelineLine $e }
     }
 
+    if ($script:CheckErrors.Count -gt 0) {
+        $ceList = @($script:CheckErrors | ForEach-Object { "$($_.Check): $($_.Error)" } | Select-Object -First 8)
+        Write-Badge 'WARNING' "Check execution errors / access denied: $($script:CheckErrors.Count)" $ceList
+    }
     Write-Section '5. CHECKS RAN SUMMARY'
     Write-ChecksRanTable
     Write-Host ''
@@ -4128,15 +4307,29 @@ try {
                         Add-Timeline 'WARNING' 'ProcessTrace' "Risky LOLBin started mid-match: $pn (PID $ppid) $cmd"
                     } elseif ($base -match $RemoteControlRegex) {
                         Add-Timeline 'WARNING' 'RemoteControl' "Remote-control app started mid-match: $pn (PID $ppid)"
-                    } elseif ($script:AllowlistMode -and $ppid -ne $PID) {
+                    } elseif ($ppid -ne $PID -and $base -notmatch $ShortLivedNoisyProcRegex) {
+                        if ($null -eq $script:ShortLivedSeen) { $script:ShortLivedSeen = @{} }
                         $gp = Get-Process -Id $ppid -ErrorAction SilentlyContinue
                         $gPath = $null; try { $gPath = $gp.Path } catch { }
                         if (-not $gp) {
-                            Add-Timeline 'INFO' 'ProcessTrace' "Short-lived process exited before inspection: $pn (PID $ppid)"
-                        } elseif (-not (Test-AppAllowed $base $gPath)) {
+                            $slKey = "sl:$($base.ToLowerInvariant())"
+                            if (-not $script:ShortLivedSeen.ContainsKey($slKey)) {
+                                $script:ShortLivedSeen[$slKey] = $true
+                                Add-Timeline 'WARNING' 'ProcessTrace' "Short-lived process exited immediately (possible Inject & Close): $pn (PID $ppid)"
+                            }
+                        } elseif ($script:AllowlistMode -and (-not (Test-AppAllowed $base $gPath))) {
                             Add-Timeline 'WARNING' 'Allowlist' "Non-allowed process launched mid-match: $pn (PID $ppid) $(Hide-User $gPath)"
                             Write-Host ''
                             Write-Badge 'WARNING' "Non-allowed process launched mid-match: $pn (PID $ppid)"
+                        } elseif ($gPath -and $gPath -match '(?i)\\(Downloads|Desktop|Temp|Public)\\') {
+                            $slKey = "uf:$($gPath.ToLowerInvariant())"
+                            if (-not $script:ShortLivedSeen.ContainsKey($slKey)) {
+                                $pSig = Get-DllSignature $gPath
+                                if ($pSig -and ($pSig.Status -in @('NotSigned', 'HashMismatch'))) {
+                                    $script:ShortLivedSeen[$slKey] = $true
+                                    Add-Timeline 'WARNING' 'ProcessTrace' "Unsigned user-folder process launched mid-match [$($pSig.Status)]: $pn (PID $ppid) $(Hide-User $gPath)"
+                                }
+                            }
                         }
                     }
                 } catch { }
@@ -4155,6 +4348,10 @@ try {
                         if ($WatchFileExts -contains $ext -and $fp -notmatch '(?i)\\(Cache|Code Cache|GPUCache|Crashpad|Logs|Service Worker|IndexedDB|Local Storage|Session Storage|WebStorage|ShaderCache|DXCache|NV_Cache|scoped_dir)\\' -and $fp -notmatch '(?i)\\__PSScriptPolicyTest_[^\\]+\.ps1$') {
                             $dedupKey = "$verb|$($fp.ToLowerInvariant())"
                             $nowFsw = Get-Date
+                            if ($script:FswRecentSeen.Count -gt 1000) {
+                                $staleKeys = @($script:FswRecentSeen.Keys | Where-Object { (($nowFsw - $script:FswRecentSeen[$_]).TotalSeconds -gt 60) })
+                                foreach ($sk in $staleKeys) { $script:FswRecentSeen.Remove($sk) }
+                            }
                             $lastSeen = $script:FswRecentSeen[$dedupKey]
                             if (-not $lastSeen -or (($nowFsw - $lastSeen).TotalSeconds -ge 5)) {
                                 $script:FswRecentSeen[$dedupKey] = $nowFsw
