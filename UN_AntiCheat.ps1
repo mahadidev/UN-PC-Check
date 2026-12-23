@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.9 - INDEPENDENT-SIGNAL CORROBORATION + INFO-ONLY BACKGROUND CHECKS)
+ UN_AntiCheat.ps1  (v5.10 - AUTO DLL DEEP INSPECTOR + 5-CARD SECURITY STATUS FIX)
 
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
@@ -108,7 +108,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.9'
+$script:Version              = '5.10'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -471,7 +471,7 @@ function Get-SystemSecurityPosture {
     }
     [void]$rows.Add([pscustomobject]@{ Label = 'Windows Security (Defender)'; Value = $defVal; State = $defState })
 
-    return ,$rows
+    return $rows.ToArray()
 }
 
 function Write-SystemSecurityStatusBox($Posture) {
@@ -2159,43 +2159,95 @@ function Convert-DevicePathToWinPath([string]$DevPath, [hashtable]$DriveMap) {
     return $DevPath
 }
 
+function Get-SubDirDlls([string]$RootDir, [int]$MaxDepth = 3) {
+    $found = New-Object System.Collections.ArrayList
+    if (-not $RootDir -or -not (Test-Path -LiteralPath $RootDir)) { return @() }
+    $skipRx = '(?i)\\(node_modules|\.git|\.vscode|__pycache__|venv|\.venv|SteamLibrary|Windows|Program Files)\\'
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue([pscustomobject]@{ Dir = $RootDir; Depth = 0 })
+    while ($queue.Count -gt 0 -and $found.Count -lt 250) {
+        $cur = $queue.Dequeue()
+        try {
+            foreach ($f in @(Get-ChildItem -LiteralPath $cur.Dir -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+                [void]$found.Add($f)
+            }
+            if ($cur.Depth -lt $MaxDepth) {
+                foreach ($sub in @(Get-ChildItem -LiteralPath $cur.Dir -Directory -ErrorAction SilentlyContinue)) {
+                    if (($sub.FullName + '\') -match $skipRx) { continue }
+                    $queue.Enqueue([pscustomobject]@{ Dir = $sub.FullName; Depth = ($cur.Depth + 1) })
+                }
+            }
+        } catch { }
+    }
+    return $found.ToArray()
+}
+
 function Get-WrongPathProxyDlls {
     $out = @()
-    $scanDirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
-    # 1. Running emulator directories
+    $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    $emuDirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+
+    # 1. Running emulator directories + known emulator install folders
     foreach ($emu in (Get-RunningEmulators)) {
         try {
             if ($emu.Path) {
                 $dir = Split-Path -Parent $emu.Path
-                if ($dir -and (Test-Path -LiteralPath $dir)) { [void]$scanDirs.Add($dir) }
+                if ($dir -and (Test-Path -LiteralPath $dir)) { [void]$emuDirs.Add($dir) }
             }
         } catch { }
     }
-    # 2. User Desktop & Downloads (top-level only for speed)
+    foreach ($ed in @($DllEmulatorPrefixes)) {
+        if ($ed -and (Test-Path -LiteralPath $ed)) { [void]$emuDirs.Add($ed) }
+    }
+
+    # Collect candidate suspicious DLLs from Emulator dirs (top-level)
+    $candidates = New-Object System.Collections.ArrayList
+    foreach ($dir in $emuDirs) {
+        try {
+            foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+                if ($f.Name -notmatch $ProxyDllNameRegex) { continue }
+                if ($seen.Add($f.FullName)) { [void]$candidates.Add([pscustomobject]@{ File = $f; InEmulator = $true }) }
+            }
+        } catch { }
+    }
+
+    # 2. User Desktop & Downloads (including subfolders up to depth 3 so extracted packs like Downloads\X-ADYO...\bs5\version.dll are caught!)
+    $suspFolderHintRx = '(?i)(bs4|bs5|bluestacks|msi|ldplayer|memu|freefire|free[\s_-]?fire|graphico|sensi|panel|inject|aim|headshot|recoil|cheat|hack|mod|bypass|regedit|macro)'
     foreach ($ud in @(
         [Environment]::GetFolderPath('Desktop'),
         (Join-Path $env:USERPROFILE 'Downloads')
     )) {
-        if ($ud -and (Test-Path -LiteralPath $ud)) { [void]$scanDirs.Add($ud) }
+        foreach ($f in @(Get-SubDirDlls $ud 3)) {
+            $isProxyName = ($f.Name -match $ProxyDllNameRegex)
+            $isSuspPath  = ($f.FullName -match $suspFolderHintRx)
+            if (-not ($isProxyName -or $isSuspPath)) { continue }
+            if ($f.FullName -match $BenignFileIgnoreRegex -and (-not $isProxyName)) { continue }
+            if ($seen.Add($f.FullName)) { [void]$candidates.Add([pscustomobject]@{ File = $f; InEmulator = $false }) }
+        }
     }
-    foreach ($dir in $scanDirs) {
+
+    # 3. Automatically deep-inspect each unsigned candidate DLL one by one
+    foreach ($c in $candidates) {
+        $f = $c.File
         try {
-            $dlls = @(Get-ChildItem -LiteralPath $dir -Filter '*.dll' -File -ErrorAction SilentlyContinue)
-            foreach ($f in $dlls) {
-                if ($f.Name -notmatch $ProxyDllNameRegex) { continue }
-                $sig = Get-DllSignature $f.FullName
-                if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
-                    $out += [pscustomobject]@{
-                        Path   = $f.FullName
-                        Detail = "Unsigned proxy DLL in wrong/emulator path ('$($f.Name)'): [$(Hide-User $f.FullName)] ($($sig.Status))"
-                    }
-                }
+            $sig = Get-DllSignature $f.FullName
+            if ($sig.Valid -or $sig.Status -eq 'UnknownError') { continue }
+            Write-Host ("      -> Inspecting DLL: $($f.Name) ...") -NoNewline -ForegroundColor DarkGray
+            $di = Get-DllDeepInspect $f.FullName
+            $vCol = if ($di.Color) { $di.Color } else { 'Yellow' }
+            Write-Host (" [$($di.Verdict)]") -ForegroundColor $vCol
+            $shortHash = if ($di.Hash -and $di.Hash.Length -ge 16) { $di.Hash.Substring(0, 16) } else { $di.Hash }
+            $locTag = if ($c.InEmulator) { 'emulator folder' } else { 'user folder' }
+            $out += [pscustomobject]@{
+                Path       = $f.FullName
+                InEmulator = $c.InEmulator
+                Verdict    = $di.Verdict
+                Detail     = "Unsigned DLL in $locTag ('$($f.Name)'): [$(Hide-User $f.FullName)] ($($sig.Status)) | $($di.Summary) | SHA256:$shortHash"
             }
         } catch { }
     }
     return $out
 }
-
 function Get-BamDeletedHistory([int]$LookbackHrs = 48) {
     $red = @(); $yellow = @()
     $cutoff = (Get-Date).AddHours(-$LookbackHrs)
@@ -2534,7 +2586,7 @@ function Get-SuspiciousPanelProcs {
             if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
                 # Ignore SpotX / Spicetify patched Spotify and known benign desktop utilities (TaskbarX, Mem Reduct)
                 if ($p.ProcessName -ieq 'Spotify' -and $pPath -match '(?i)\\AppData\\Roaming\\Spotify\\Spotify\.exe$') { continue }
-                if ($p.ProcessName -match '(?i)^(TaskbarX|memreduct|TranslucentTB|Lightshot|ShareX|Everything|PowerToys.*)$') { continue }
+                if ($p.ProcessName -match '(?i)^(TaskbarX|memreduct|TranslucentTB|Lightshot|ShareX|Everything|PowerToys.*|SetTimerResolution|TimerResolution|ISLC|Intelligent standby list cleaner.*)$') { continue }
                 $isTampered = ($sig.Status -eq 'HashMismatch')
                 $isInstalledSafeDir = ($pPath -match '(?i)^[A-Z]:\\(Program Files( \(x86\))?|Riot Games|Steam|SteamLibrary|Epic Games|Windows)\\')
                 if ($isTampered -or (-not $isInstalledSafeDir)) {
@@ -2921,6 +2973,89 @@ function Get-DllHash([string]$Path, $Sig) {
     return $h
 }
 
+function Get-DllDeepInspect([string]$Path) {
+    $res = [pscustomobject]@{
+        Path      = $Path
+        Verdict   = 'UNREADABLE'
+        Color     = 'DarkGray'
+        Packers   = @()
+        CheatHits = @()
+        MemApis   = @()
+        HookApis  = @()
+        OptHits   = @()
+        Hash      = 'UNREADABLE'
+        Signer    = 'NotSigned'
+        SigValid  = $false
+        SizeKB    = 0
+        Summary   = ''
+    }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+        $res.Summary = 'DeepInspect: File not found'
+        return $res
+    }
+    try {
+        $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $res.SizeKB = [int][Math]::Round($fi.Length / 1024.0)
+        $sig = Get-DllSignature $Path
+        $res.SigValid = [bool]$sig.Valid
+        $res.Signer   = if ($sig.Valid -and $sig.Signer) { $sig.Signer } else { [string]$sig.Status }
+        $res.Hash     = Get-DllHash $Path $sig
+
+        # Read up to 16 MB for fast offline static string/API/packer scan
+        $maxBytes = [int][Math]::Min($fi.Length, 16777216)
+        $buf = New-Object byte[] $maxBytes
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try { [void]$fs.Read($buf, 0, $maxBytes) } finally { $fs.Dispose() }
+
+        # Build fast ASCII + UTF-16LE searchable text (replace non-printable bytes with space)
+        $asciiTxt = [System.Text.Encoding]::ASCII.GetString($buf)
+        $uniTxt   = [System.Text.Encoding]::Unicode.GetString($buf)
+
+        $packerPats = @('VMProtect', '\.vmp0', '\.vmp1', 'Themida', 'WinLicense', 'UPX0', 'UPX1', 'Enigma Protector', 'Obsidium', 'ConfuserEx')
+        $cheatPats  = @('aimbot', 'aimlock', 'aimkill', 'headshot', 'norecoil', 'no_recoil', 'silentaim', 'silent_aim', 'wallhack', 'chams', 'magicbullet', 'magic_bullet', 'libil2cpp', 'il2cpp', 'HD-Player', 'com\.dts\.freefire', 'ImGui', 'keyauth', 'auth\.gg', 'sellix\.io', 'antiban', 'anti_ban', 'esp_box', 'bone_esp')
+        $memPats    = @('WriteProcessMemory', 'ReadProcessMemory', 'VirtualProtectEx', 'VirtualAllocEx', 'CreateRemoteThread', 'NtWriteVirtualMemory', 'NtReadVirtualMemory', 'NtProtectVirtualMemory')
+        $hookPats   = @('SetWindowsHookEx', 'MH_CreateHook', 'MinHook', 'DetourAttach', 'kiero', 'SetWindowDisplayAffinity', 'mouse_event', 'SendInput', 'keybd_event')
+        $optPats    = @('ReShade', 'DXVK', 'Direct3DCreate', 'vkCreateInstance', 'IDXGISwapChain', 'NtSetTimerResolution', 'timeBeginPeriod')
+
+        $pHits = @(); foreach ($pt in $packerPats) { if ($asciiTxt -match "(?i)$pt") { $pHits += ($pt -replace '\\', '') } }
+        $cHits = @(); foreach ($pt in $cheatPats)  { if ($asciiTxt -match "(?i)$pt" -or $uniTxt -match "(?i)$pt") { $cHits += ($pt -replace '\\', '') } }
+        $mHits = @(); foreach ($pt in $memPats)    { if ($asciiTxt -match "(?i)\b$pt\b") { $mHits += $pt } }
+        $hHits = @(); foreach ($pt in $hookPats)   { if ($asciiTxt -match "(?i)\b$pt\b") { $hHits += $pt } }
+        $oHits = @(); foreach ($pt in $optPats)    { if ($asciiTxt -match "(?i)$pt") { $oHits += $pt } }
+
+        $res.Packers   = @($pHits | Select-Object -Unique)
+        $res.CheatHits = @($cHits | Select-Object -Unique)
+        $res.MemApis   = @($mHits | Select-Object -Unique)
+        $res.HookApis  = @($hHits | Select-Object -Unique)
+        $res.OptHits   = @($oHits | Select-Object -Unique)
+
+        if ($res.CheatHits.Count -gt 0 -or $res.MemApis.Count -gt 0 -or ($res.Packers.Count -gt 0 -and (-not $res.SigValid))) {
+            $res.Verdict = 'LIKELY CHEAT / INJECTOR'
+            $res.Color   = 'Red'
+        } elseif ($res.HookApis.Count -gt 0) {
+            $res.Verdict = 'SUSPICIOUS / HOOKS DETECTED'
+            $res.Color   = 'Yellow'
+        } elseif ($res.OptHits.Count -gt 0) {
+            $res.Verdict = 'LIKELY GRAPHICS / OPTIMIZER (STILL VERIFY)'
+            $res.Color   = 'Cyan'
+        } else {
+            $res.Verdict = 'UNKNOWN / NO CLEAR MARKERS (VERIFY MANUALLY)'
+            $res.Color   = 'Yellow'
+        }
+
+        $tags = @($res.Verdict)
+        if ($res.CheatHits.Count -gt 0) { $tags += ('CheatStrings:' + (($res.CheatHits | Select-Object -First 4) -join ',')) }
+        if ($res.MemApis.Count -gt 0)   { $tags += ('MemAPIs:' + (($res.MemApis | Select-Object -First 4) -join ',')) }
+        if ($res.HookApis.Count -gt 0)  { $tags += ('Hooks:' + (($res.HookApis | Select-Object -First 3) -join ',')) }
+        if ($res.Packers.Count -gt 0)   { $tags += ('Packer:' + ($res.Packers -join ',')) }
+        if ($res.OptHits.Count -gt 0 -and $res.CheatHits.Count -eq 0 -and $res.MemApis.Count -eq 0) { $tags += ('Graphics/Opt:' + (($res.OptHits | Select-Object -First 3) -join ',')) }
+        $res.Summary = 'DeepInspect: ' + ($tags -join ' | ')
+    } catch {
+        $res.Summary = 'DeepInspect: Read error (' + $_.Exception.Message + ')'
+    }
+    return $res
+}
+
 function Get-EmulatorDir([string]$ExePath) {
     if (-not $TrustSignedInstallDir -or -not $ExePath) { return $null }
     $sig = Get-DllSignature $ExePath
@@ -3005,14 +3140,15 @@ function Get-DllSuspects {
             $hash = Get-DllHash $path $sig
             if ($KnownGoodDllHashes -contains $hash) { continue }
             $signerShort = if ($sig.Signer) { $sig.Signer.Substring(0, [Math]::Min(80, $sig.Signer.Length)) } else { 'none' }
+            $di = Get-DllDeepInspect $path
             $out += [pscustomobject]@{
                 Key    = "dll:$($path.ToLowerInvariant()):$($emu.Id)"
                 Name   = "$dllName [DLL inside $($emu.ProcessName).exe]"
                 ProcId = $emu.Id
                 Path   = $path
-                Reason = $reason
+                Reason = "$reason [$($di.Summary)]"
                 Hash   = $hash
-                Detail = "Zone=$zone | signature=$($sig.Status) | signer=$signerShort"
+                Detail = "Zone=$zone | signature=$($sig.Status) | signer=$signerShort | $($di.Summary)"
             }
         }
     }
@@ -3514,10 +3650,19 @@ try {
     Set-CheckStatus 'Prefetch' 'Ran'
 } catch { Set-CheckStatus 'Prefetch' 'Failed' }
 
-Write-Host ("  " + [char]0x2022 + " Checking emulator & user folders for unsigned proxy DLLs...") -ForegroundColor Gray
+Write-Host ("  " + [char]0x2022 + " Scanning & deep-inspecting suspicious DLLs (emulator, Downloads, Desktop)...") -ForegroundColor Gray
 try {
     $proxyDlls = @(Get-WrongPathProxyDlls)
-    foreach ($pd in $proxyDlls) { $rel2 = Get-RelevanceScope $pd.Path; $pts2 = if ($rel2 -in @('Emulator','FF')) { 75 } else { 25 }; Add-SignalFinding 'File' $pd.Path 'ProxyDll' 'ProxyDll' $pd.Detail $pts2 @($pd.Detail) 'ProxyDll' $rel2 }
+    foreach ($pd in $proxyDlls) {
+        if ($pd.Verdict -eq 'LIKELY CHEAT / INJECTOR') {
+            # Deep binary inspection confirmed cheat strings, memory-write APIs, or packer on unsigned DLL -> HIGH
+            Add-Finding 'ProxyDll' $pd.Detail 75 @($pd.Detail) -Level 'CRITICAL'
+        } elseif ($pd.InEmulator -or $pd.Verdict -eq 'SUSPICIOUS / HOOKS DETECTED') {
+            Add-Finding 'ProxyDll' $pd.Detail 30 @($pd.Detail) -Level 'WARNING'
+        } else {
+            Add-Finding 'ProxyDll' $pd.Detail 15 @($pd.Detail) -Level 'WARNING'
+        }
+    }
     Set-CheckStatus 'ProxyDll' 'Ran'
 } catch { Set-CheckStatus 'ProxyDll' 'Failed' }
 
@@ -3615,8 +3760,8 @@ foreach ($dir in $bsDirs) {
                 else                    { Add-Finding 'EmulatorConfig' "BlueStacks ADB enabled: $key" $W.EmuAdb }
             }
         }
-        if ($rk.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @($rk | Select-Object -First 5) 'EmulatorConfig' 'Emulator' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator' }
-        if ($ak.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @($ak | Select-Object -First 5) 'EmulatorConfig' 'Emulator' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator' }
+        if ($rk.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @($rk | Select-Object -First 5) 'EmulatorConfig' 'Emulator' }
+        if ($ak.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @($ak | Select-Object -First 5) 'EmulatorConfig' 'Emulator' }
     }
     $us = Join-Path $dir 'UserScripts'
     if (Test-Path -LiteralPath $us) {
@@ -3676,7 +3821,7 @@ try {
 $preHandles = @()
 try {
     $preHandles = @(Get-HandleSuspects)
-    $hn = 0; foreach ($s in $preHandles) { $hid = if ($s.Path) { $s.Path } else { $s.Name }; if ($hn -lt 3) { Add-SignalFinding 'Process' $hid 'Handle' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; $hn++ } else { Add-Finding 'MemoryHandle' "Additional handle owner (INFO, not scored): $($s.Name)" 0 -Level 'INFO' } }
+    $hn = 0; foreach ($s in $preHandles) { $hid = if ($s.Path) { $s.Path } else { $s.Name }; if ($hn -lt 3) { Add-SignalFinding 'Process' $hid 'Handle' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; $hn++ } else { Add-Finding 'MemoryHandle' "Additional handle owner (INFO, not scored): $($s.Name)" 0 -Level 'INFO' } }
     Set-CheckStatus 'MemoryHandle' 'Ran'
 } catch { Set-CheckStatus 'MemoryHandle' 'Failed' }
 
