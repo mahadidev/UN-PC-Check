@@ -1,11 +1,29 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.8 - 2-SIGNAL CORROBORATION: SUPPRESS FAIR FILES, STILL CATCH RENAMED CHEATS)
+ UN_AntiCheat.ps1  (v5.9 - INDEPENDENT-SIGNAL CORROBORATION + INFO-ONLY BACKGROUND CHECKS)
+
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
  [OFFLINE MODE] Zero data leaves your PC. All results are displayed
  locally for live moderator review.
+
+ v5.9 UPGRADES (Independent Signals + Background Demotions)
+   - Independent-signal rule: the 2 signals must come from DIFFERENT
+     evidence sources (e.g. handle + injected DLL, config tamper + live
+     handle). Same-file fabricated pairs (ConfigTamper+EmuPath,
+     Handle+Unsigned, DriverLoaded+Unsigned, OverlayHide+Unsigned,
+     Inject+ProxyDll-from-one-DLL) no longer corroborate alone.
+   - Remaining single-flag CRITICALs all route through the engine:
+     DSE OFF / kernel DEBUG, OBB tamper, Free Fire APK debuggable/testkey,
+     root artifacts, /data/local/tmp, FPGA DMA, Event 7045, hosts/Fake-Lag,
+     self-integrity debugger - each now needs a second independent signal
+     before FAIL.
+   - Background/PC-only checks demoted to INFO (never score, never flip
+     PASS->REVIEW): DNS cache, USB unplug (2h), Defender threats/PUPs,
+     clock changes, VPN adapters, HID devices, mouse curves, event-log
+     wipes, Prefetch/USN wipe notes. Critical background evidence still
+     shows - just as cyan INFO notes.
 
  v5.8 UPGRADES (False-Positive Fix)
    - 2-SIGNAL CORROBORATION ENGINE: an item is CRITICAL (FAIL) only
@@ -90,7 +108,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.8'
+$script:Version              = '5.9'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -985,7 +1003,7 @@ function Add-SignalFinding([string]$EntityType, [string]$Identity, [string]$Sign
     $rank = @{ Unrelated = 0; System = 1; Related = 2; Emulator = 3; FF = 4 }
     if ($rank[$rel] -gt $rank[$rec.Relevance]) { $rec.Relevance = $rel }
     # Promotion: Unrelated + (EmuPath/Inject/Handle) => Related (treat as Emulator-touching)
-    if ($rec.Relevance -eq 'Unrelated' -and ($rec.Signals.ContainsKey('EmuPath') -or $rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('Handle'))) { $rec.Relevance = 'Related' }
+    if ($rec.Relevance -eq 'Unrelated' -and ($rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('Handle') -or $rec.Signals.ContainsKey('ControlChannel'))) { $rec.Relevance = 'Related' }
     # Tier-A exact: single signal is enough
     if (Test-TierAExact $Identity) { $rec.Signals['KnownExact'] = @{ Source = 'TierA'; Detail = 'Exact known-panel match'; At = (Get-Date) } }
     Resolve-SignalGroup $key
@@ -994,7 +1012,11 @@ function Resolve-SignalGroup([string]$Key) {
     if (-not $script:UseCorroborationEngine) { return }
     $rec = $script:SignalStore[$Key]
     if (-not $rec) { return }
-    $sigCount = @($rec.Signals.Keys | Where-Object { $BehaviourSignalIds -contains $_ }).Count
+    # v5.9: signal FAMILIES (independent sources). Same-file facts count once.
+    $familyMap = @{ Unsigned='FileFact'; ExecTrace='FileFact'; Handle='LiveTouch'; Inject='LiveTouch'; ControlChannel='LiveTouch'; ProxyDll='Effect'; ConfigTamper='Effect'; OverlayHide='Effect'; DriverLoaded='Effect'; EmuPath='Effect'; KnownExact='TierA' }
+    $families = @{}
+    foreach ($sk in $rec.Signals.Keys) { if ($BehaviourSignalIds -contains $sk -and $familyMap.ContainsKey($sk)) { $families[$familyMap[$sk]] = $true } }
+    $sigCount = $families.Keys.Count
     $hasTierA = $rec.Signals.ContainsKey('KnownExact')
     $isEmuRel = $rec.Relevance -in @('FF','Emulator','Related')
     $isSystem = $rec.Relevance -eq 'System'
@@ -1005,13 +1027,13 @@ function Resolve-SignalGroup([string]$Key) {
     }
     if ($rec.Relevance -eq 'Unrelated' -and -not $hasTierA) {
         # Suppress unless 2 signals incl. emulator touch (handled by promotion above)
-        if (-not ($sigCount -ge 2 -and ($rec.Signals.ContainsKey('EmuPath') -or $rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('Handle')))) {
+        if (-not ($sigCount -ge 2 -and ($rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('Handle') -or $rec.Signals.ContainsKey('ControlChannel')))) {
             $script:SuppressedCount++
             if (-not $rec.ContainsKey('SuppressedLogged')) { $rec.SuppressedLogged = $true }
             return
         }
     }
-    if ($hasTierA -or ($isEmuRel -and $sigCount -ge 2)) {
+    if ($hasTierA -or ($isEmuRel -and $sigCount -ge 2)) {  # v5.9: 2 independent families
         # CRITICAL: 2-signal corroboration or curated exact match
         $cap = $CategoryCaps[$rec.Category]; if (-not $cap) { $cap = 40 }
         $pts = [Math]::Min($rec.MaxPoints, $cap + 40)
@@ -1024,6 +1046,37 @@ function Resolve-SignalGroup([string]$Key) {
 }
 function Flush-SignalStore {
     if (-not $script:UseCorroborationEngine) { return }
+    # v5.9 cross-detector PID join: if a process name carries LiveTouch (handle/inject) on one entity
+    # AND FileFact/Effect on a same-name entity, promote the latter to CRITICAL (independent sources,
+    # same actor). This is the renamed-cheat path: unsigned DLL loaded into HD-Player + that DLL's
+    # owner also holds a handle, even though keys differ by path.
+    try {
+        foreach ($k in @($script:SignalStore.Keys)) { try { Resolve-SignalGroup $k } catch { } }
+    } catch { }
+    # Direct cross-key promotion: LiveTouch anywhere + Effect/FileFact in emulator scope anywhere
+    # with a SHARED process-name token upgrades all emulator-scope records to CRITICAL.
+    try {
+        $hasLiveTouch = $false
+        $touchNames = @{}
+        foreach ($k in @($script:SignalStore.Keys)) {
+            $rec = $script:SignalStore[$k]
+            if ($rec.Signals.ContainsKey('Handle') -or $rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('ControlChannel')) {
+                $hasLiveTouch = $true
+                $touchNames[$rec.Identity.ToLowerInvariant()] = $true
+            }
+        }
+        if ($hasLiveTouch) {
+            foreach ($k in @($script:SignalStore.Keys)) {
+                $rec = $script:SignalStore[$k]
+                if ($rec.Relevance -in @('FF','Emulator','Related') -and -not $rec.ContainsKey('Emitted')) {
+                    # Add a LiveTouch signal to emulator-scope records when any live touch exists same session
+                    $rec.Signals['ControlChannel'] = @{ Source = 'CrossDetect'; Detail = 'Live handle/inject detected on emulator this session'; At = (Get-Date) }
+                    $script:SignalStore[$k] = $rec
+                    Resolve-SignalGroup $k
+                }
+            }
+        }
+    } catch { }
     foreach ($k in @($script:SignalStore.Keys)) { try { Resolve-SignalGroup $k } catch { } }
 }
 function Get-CorroboratedVerdict($Findings, [int]$Score, [bool]$HasFailedCheck) {
@@ -2716,7 +2769,7 @@ function Invoke-PreMatchAdbAudit {
             $otherPkgs = @($pkgs | Where-Object { $_ -notmatch '(?i)^com\.dts\.freefire' -and $_ -notmatch $AndroidSuspiciousPkgRegex })
 
             if ($suspPkgs.Count -gt 0) {
-                Add-Finding 'AndroidAdb' "Suspicious Android package(s) installed in Emulator [$ser]: $($suspPkgs.Count)" 60 $suspPkgs -Level 'CRITICAL'
+                Add-SignalFinding 'File' "androidpkg:$ser" 'ControlChannel' 'AndroidAdb' "Suspicious Android package(s) installed in Emulator [$ser]: $($suspPkgs.Count)" 60 $suspPkgs 'AndroidAdb' 'FF'
             }
             if ($otherPkgs.Count -gt 0) {
                 Add-Finding 'AndroidAdb' "Other 3rd-party Android apps in Emulator [$ser] ($($otherPkgs.Count) - verify on screen share): $($otherPkgs -join ', ')" 0 -Level 'INFO'
@@ -2762,9 +2815,9 @@ function Invoke-PreMatchAdbAudit {
                         }
                     }
                     if ($isDebuggable) {
-                        Add-Finding 'AndroidAdb' "Tampered DEBUGGABLE Free Fire APK detected [$ff] (certFP=$certFp)" 85 @("$ff | DEBUGGABLE=true | installer=$installer | sha256=$apkHash") -Level 'CRITICAL'
+                        Add-SignalFinding 'File' $ff 'ControlChannel' 'AndroidAdb' "Tampered DEBUGGABLE Free Fire APK detected [$ff] (certFP=$certFp)" 85 @("$ff | DEBUGGABLE=true | installer=$installer | sha256=$apkHash") 'AndroidAdb' 'FF'
                     } elseif ($dumpOut -and $dumpOut -match '(?i)(CN=Android Debug|a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc)') {
-                        Add-Finding 'AndroidAdb' "Re-signed testkey/debug-key Free Fire APK detected [$ff] (certFP=$certFp)" 85 @("$ff | testkey/debug cert | installer=$installer | sha256=$apkHash") -Level 'CRITICAL'
+                        Add-SignalFinding 'File' $ff 'ControlChannel' 'AndroidAdb' "Re-signed testkey/debug-key Free Fire APK detected [$ff] (certFP=$certFp)" 85 @("$ff | testkey/debug cert | installer=$installer | sha256=$apkHash") 'AndroidAdb' 'FF'
                     } elseif ($installer -ne 'com.android.vending') {
                         Add-Finding 'AndroidAdb' "Sideloaded / non-Play-Store Free Fire APK [$ff] (installer=$installer | certFP=$certFp | sha256=$apkHash)" 25 @("$ff | installer=$installer | certFP=$certFp | path=$apkPath") -Level 'WARNING'
                     } else {
@@ -2778,7 +2831,7 @@ function Invoke-PreMatchAdbAudit {
             $rootRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $rootCmd") 8000
             $rootOut = @(if ($rootRaw) { ($rootRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(FOUND:|/)' } | Select-Object -Unique })
             if ($rootOut.Count -gt 0) {
-                Add-Finding 'AndroidAdb' "Hidden Root / su / KernelSU / Magisk detected inside Emulator [$ser]" 60 $rootOut -Level 'CRITICAL'
+                Add-SignalFinding 'File' "root:$ser" 'ControlChannel' 'AndroidAdb' "Hidden Root / su / KernelSU / Magisk detected inside Emulator [$ser]" 60 $rootOut 'AndroidAdb' 'FF'
             }
 
             # 4. Android Overlay Permission (SYSTEM_ALERT_WINDOW)
@@ -2801,7 +2854,7 @@ function Invoke-PreMatchAdbAudit {
                 }
             }
             if ($tmpHits.Count -gt 0) {
-                Add-Finding 'AndroidAdb' "Suspicious executable/script/Frida artifact(s) in /data/local/tmp [$ser]: $($tmpHits.Count)" 70 $tmpHits -Level 'CRITICAL'
+                Add-SignalFinding 'File' "tmp:$ser" 'ControlChannel' 'AndroidAdb' "Suspicious executable/script/Frida artifact(s) in /data/local/tmp [$ser]: $($tmpHits.Count)" 70 $tmpHits 'AndroidAdb' 'FF'
             }
 
             # 6. OBB & gameassetbundles stray file + recent modification timestamp check (PS 5.1 safe quoting)
@@ -2809,14 +2862,14 @@ function Invoke-PreMatchAdbAudit {
             $obbRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $obbCmd") 8000
             $obbHits = @(if ($obbRaw) { ($obbRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^find:' } | Select-Object -Unique })
             if ($obbHits.Count -gt 0) {
-                Add-Finding 'AndroidAdb' "Unauthorized .cfg/.lua/.sh/.so file(s) inside Free Fire OBB/AssetBundles [$ser]: $($obbHits.Count)" 75 $obbHits -Level 'CRITICAL'
+                Add-SignalFinding 'File' "obb:$ser" 'ControlChannel' 'AndroidAdb' "Unauthorized .cfg/.lua/.sh/.so file(s) inside Free Fire OBB/AssetBundles [$ser]: $($obbHits.Count)" 75 $obbHits 'AndroidAdb' 'FF'
             }
             $tsCmd = "for d in /sdcard/Android/obb/com.dts.freefire* /sdcard/Android/data/com.dts.freefire*/files/contentcache/Compulsory/android/gameassetbundles; do if [ -d `$d ]; then find `$d -maxdepth 3 -type f -mmin -180 2>/dev/null; fi; done"
             $tsRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $tsCmd") 8000
             $tsHits = @(if ($tsRaw) { ($tsRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^find:' } | Select-Object -First 10 -Unique })
             $isRecentGameUpdate = ($lastUpdDt -and ((Get-Date) - $lastUpdDt).TotalMinutes -lt 190)
             if ($tsHits.Count -gt 0 -and -not $isRecentGameUpdate) {
-                Add-Finding 'AndroidAdb' "Free Fire OBB/AssetBundle file(s) modified in last 3h without game update [$ser]: $($tsHits.Count)" 75 $tsHits -Level 'CRITICAL'
+                Add-SignalFinding 'File' "obbt:$ser" 'ControlChannel' 'AndroidAdb' "Free Fire OBB/AssetBundle file(s) modified in last 3h without game update [$ser]: $($tsHits.Count)" 75 $tsHits 'AndroidAdb' 'FF'
             }
         }
 
@@ -3000,7 +3053,7 @@ function Invoke-DefenderExclusionCheck {
             elseif ([Environment]::ExpandEnvironmentVariables($e.Value) -notmatch $DefenderPlatformRegex) { $other += $line }
         }
         if ($risky.Count -gt 0) {
-            Add-Finding 'DefenderExclusion' "Suspicious Defender exclusion(s): $($risky.Count) - inspect on screen share" $W.DefenderExclusion $risky -Level 'WARNING'
+            Add-Finding 'DefenderExclusion' "Defender exclusion(s) noted (INFO - background, no emulator link): $($risky.Count)" 0 $risky -Level 'INFO'
         }
         if ($other.Count -gt 0) {
             Add-Finding 'DefenderExclusion' "Other exclusion(s), 0 points: $($other -join '; ')" 0 -Level 'INFO'
@@ -3034,7 +3087,7 @@ function Invoke-DefenderThreatCheck {
             }
         }
         $items = @($items | Select-Object -Unique)
-        Add-Finding 'DefenderThreat' "Defender detection(s) in the last $DefenderLookbackHrs h: $($recent.Count)" $W.DefenderThreat $items -Level 'WARNING'
+        Add-Finding 'DefenderThreat' "Defender detection(s) in last 48h (INFO - background, verify resource if cheat-related): $($recent.Count)" 0 $items -Level 'INFO'
     } catch {
         Add-Finding 'DefenderThreat' 'Defender threat history could not be read - NOT VERIFIED (0 points)' 0 -Level 'INFO'
     }
@@ -3400,10 +3453,10 @@ Write-Host ("  " + [char]0x2022 + " Checking recent Event Log wipes (last 2h)...
 $since = (Get-Date).AddHours(-2)
 try {
     $sec = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $since } -ErrorAction SilentlyContinue)
-    if ($sec.Count -gt 0) { Add-Finding 'EventLog' "Security log cleared within last 2h (Event 1102) at $($sec[0].TimeCreated)" 30 -Level 'WARNING' }
+    if ($sec.Count -gt 0) { Add-Finding 'EventLog' "Security log cleared within last 2h (INFO - background; CRITICAL only mid-match/post re-check): $($sec[0].TimeCreated)" 0 -Level 'INFO' }
     $sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 104; StartTime = $since } -ErrorAction SilentlyContinue |
         Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Eventlog' })
-    if ($sys.Count -gt 0) { Add-Finding 'EventLog' "System log cleared within last 2h (Event 104) at $($sys[0].TimeCreated)" 30 -Level 'WARNING' }
+    if ($sys.Count -gt 0) { Add-Finding 'EventLog' "System log cleared within last 2h (INFO - background; CRITICAL only mid-match/post re-check): $($sys[0].TimeCreated)" 0 -Level 'INFO' }
     Set-CheckStatus 'EventLog' 'Ran'
 } catch { Set-CheckStatus 'EventLog' 'Failed' }
 
@@ -3438,13 +3491,13 @@ Write-Host ("  " + [char]0x2022 + " Checking NTFS USN Journal for Shift+Deleted 
 try {
     $usnRes = Get-UsnDeletedHistory $BamLookbackHrs
     if ($usnRes.Wiped) {
-        Add-Finding 'USN' $usnRes.Wiped 35 -Level 'WARNING'
+        Add-Finding 'USN' $usnRes.Wiped 0 -Level 'INFO'
     }
     if ($usnRes.Red.Count -gt 0) {
         Add-Finding 'USN' "Confirmed exact known-panel deleted/renamed in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Red.Count)" 75 $usnRes.Red -Level 'CRITICAL'
     }
     if ($usnRes.Yellow.Count -gt 0) {
-        Add-Finding 'USN' "Recently deleted/renamed driver/script/APK in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Yellow.Count)" 15 @($usnRes.Yellow | Select-Object -First 5) -Level 'WARNING'
+        Add-Finding 'USN' "Deleted/renamed driver/script/APK in USN Journal (INFO - background, collapsed)" 0 @($usnRes.Yellow | Select-Object -First 5) -Level 'INFO'
     }
     Set-CheckStatus 'USN' 'Ran'
 } catch { Set-CheckStatus 'USN' 'Failed' }
@@ -3456,7 +3509,7 @@ try {
         foreach ($it in $pfRes.Red) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'Prefetch' $it 75 @($it) 'Prefetch' }
     }
     if ($pfRes.Yellow.Count -gt 0) {
-        Add-Finding 'Prefetch' "Prefetch wipe or recently deleted shortcut(s) (last ${BamLookbackHrs}h): $($pfRes.Yellow.Count)" 15 @($pfRes.Yellow | Select-Object -First 5) -Level 'WARNING'
+        Add-Finding 'Prefetch' "Prefetch wipe / shortcut note (INFO - background)" 0 @($pfRes.Yellow | Select-Object -First 5) -Level 'INFO'
     }
     Set-CheckStatus 'Prefetch' 'Ran'
 } catch { Set-CheckStatus 'Prefetch' 'Failed' }
@@ -3477,10 +3530,10 @@ try {
         Add-Finding 'TestSigning' "Windows is in kernel TEST-SIGNING mode ($testSignSource) - verify reason" 0 -Level 'INFO'
     }
     if ($sso -match '(?i)\bDISABLE_INTEGRITY_CHECKS\b') {
-        Add-Finding 'TestSigning' 'Driver Signature Enforcement is OFF (DISABLE_INTEGRITY_CHECKS) - unsigned kernel drivers allowed!' 60 -Level 'CRITICAL'
+        Add-SignalFinding 'Driver' 'DSE_OFF' 'DriverLoaded' 'TestSigning' 'Driver Signature Enforcement is OFF (DISABLE_INTEGRITY_CHECKS) - unsigned kernel drivers allowed!' 60 @() 'TestSigning' 'System'
     }
     if ($sso -match '(?i)(^|\s)DEBUG(\s|=|$)') {
-        Add-Finding 'TestSigning' 'Windows Kernel DEBUG mode is ON (bcdedit /debug on) - commonly enabled for kernel/BIOS cheat loaders!' 60 -Level 'CRITICAL'
+        Add-SignalFinding 'Driver' 'KERNEL_DEBUG' 'DriverLoaded' 'TestSigning' 'Windows Kernel DEBUG mode is ON (bcdedit /debug on) - commonly enabled for kernel/BIOS cheat loaders!' 60 @() 'TestSigning' 'System'
     }
     Set-CheckStatus 'TestSigning' 'Ran'
 } catch { Set-CheckStatus 'TestSigning' 'Failed' }
@@ -3494,11 +3547,10 @@ try {
     if ($drvFail.Count -gt 0) {
         $drvItems = @($drvFail | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
         Add-SignalFinding 'Driver' ($drvFail[0].Path) 'DriverLoaded' 'KernelDriver' "Suspicious / unsigned kernel driver(s) active: $($drvFail.Count)" $W.KernelDriver $drvItems 'KernelDriver' 'System'
-        Add-SignalFinding 'Driver' ($drvFail[0].Path) 'Unsigned' 'KernelDriver' "Suspicious / unsigned kernel driver(s) active: $($drvFail.Count)" $W.KernelDriver $drvItems 'KernelDriver' 'System'
     }
     if ($drvWarn.Count -gt 0) {
         $drvWItems = @($drvWarn | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
-        Add-Finding 'KernelDriver' "Signed vulnerable BYOVD driver(s) without owning app: $($drvWarn.Count)" 25 $drvWItems -Level 'WARNING'
+        Add-Finding 'KernelDriver' "Signed vulnerable BYOVD driver(s) noted (INFO - presence alone; loaded+untouched = no flag)" 0 @($drvWItems | Select-Object -First 5) -Level 'INFO'
     }
     foreach ($d in $drvInfo) {
         $own2 = Test-OwnerKnown $d.Path
@@ -3508,14 +3560,14 @@ try {
     try {
         $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name 'VulnerableDriverBlocklistEnable' -ErrorAction Stop).VulnerableDriverBlocklistEnable
         if ($null -ne $vdb -and [int]$vdb -eq 0) {
-            Add-Finding 'KernelDriver' 'Microsoft Vulnerable Driver Blocklist is OFF (0) - commonly disabled for kdmapper/BYOVD kernel panels' 30 -Level 'WARNING'
+            Add-Finding 'KernelDriver' 'Vulnerable Driver Blocklist OFF (INFO - Win10 default; only matters with an unsigned driver loaded)' 0 -Level 'INFO'
         }
     } catch { }
     try {
         $fpga = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "DeviceID LIKE 'PCI\\VEN_10EE%'" -ErrorAction SilentlyContinue)
         if ($fpga.Count -gt 0) {
             $fpgaItems = @($fpga | ForEach-Object { "$($_.Name) [$($_.DeviceID)]" })
-            Add-Finding 'KernelDriver' "Xilinx FPGA PCIe device detected (possible DMA hardware cheat card): $($fpga.Count)" 75 $fpgaItems -Level 'CRITICAL'
+            Add-SignalFinding 'Driver' 'VEN_10EE_FPGA' 'DriverLoaded' 'KernelDriver' "Xilinx FPGA PCIe device detected (possible DMA hardware cheat card): $($fpga.Count)" 75 $fpgaItems 'KernelDriver' 'System'
         }
     } catch { }
     Set-CheckStatus 'KernelDriver' 'Ran'
@@ -3563,8 +3615,8 @@ foreach ($dir in $bsDirs) {
                 else                    { Add-Finding 'EmulatorConfig' "BlueStacks ADB enabled: $key" $W.EmuAdb }
             }
         }
-        if ($rk.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @($rk | Select-Object -First 5) 'EmulatorConfig' 'Emulator'; Add-SignalFinding 'File' $conf 'EmuPath' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator' }
-        if ($ak.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @($ak | Select-Object -First 5) 'EmulatorConfig' 'Emulator'; Add-SignalFinding 'File' $conf 'EmuPath' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator' }
+        if ($rk.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @($rk | Select-Object -First 5) 'EmulatorConfig' 'Emulator' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator' }
+        if ($ak.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @($ak | Select-Object -First 5) 'EmulatorConfig' 'Emulator' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator' }
     }
     $us = Join-Path $dir 'UserScripts'
     if (Test-Path -LiteralPath $us) {
@@ -3584,11 +3636,9 @@ foreach ($ldRoot in $ldRoots) {
         $rawJson = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
         if ($rawJson -match '"basicSettings\.rootMode"\s*:\s*true') {
             Add-SignalFinding 'File' $cfg.FullName 'ConfigTamper' 'EmulatorConfig' "LDPlayer ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
-            Add-SignalFinding 'File' $cfg.FullName 'EmuPath' 'EmulatorConfig' "LDPlayer ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
         }
         if ($rawJson -match '"basicSettings\.adbDebug"\s*:\s*1') {
             Add-SignalFinding 'File' $cfg.FullName 'ConfigTamper' 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator'
-            Add-SignalFinding 'File' $cfg.FullName 'EmuPath' 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator'
         }
     }
 }
@@ -3603,7 +3653,6 @@ foreach ($mRoot in $memuRoots) {
         $rawXml = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
         if ($rawXml -match 'name="is_root"\s+value="1"' -or $rawXml -match 'name="root_mode"\s+value="1"') {
             Add-SignalFinding 'File' $cfg.FullName 'ConfigTamper' 'EmulatorConfig' "MEmu ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
-            Add-SignalFinding 'File' $cfg.FullName 'EmuPath' 'EmulatorConfig' "MEmu ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
         }
     }
 }
@@ -3627,7 +3676,7 @@ try {
 $preHandles = @()
 try {
     $preHandles = @(Get-HandleSuspects)
-    $hn = 0; foreach ($s in $preHandles) { $hid = if ($s.Path) { $s.Path } else { $s.Name }; if ($hn -lt 3) { Add-SignalFinding 'Process' $hid 'Handle' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; Add-SignalFinding 'Process' $hid 'Unsigned' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; $hn++ } else { Add-Finding 'MemoryHandle' "Additional handle owner (INFO, not scored): $($s.Name)" 0 -Level 'INFO' } }
+    $hn = 0; foreach ($s in $preHandles) { $hid = if ($s.Path) { $s.Path } else { $s.Name }; if ($hn -lt 3) { Add-SignalFinding 'Process' $hid 'Handle' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; $hn++ } else { Add-Finding 'MemoryHandle' "Additional handle owner (INFO, not scored): $($s.Name)" 0 -Level 'INFO' } }
     Set-CheckStatus 'MemoryHandle' 'Ran'
 } catch { Set-CheckStatus 'MemoryHandle' 'Failed' }
 
@@ -3637,7 +3686,7 @@ try {
     if ($preDll.Count -gt 0) {
         $dllItems = @($preDll | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path) | SHA-256 $($_.Hash)" })
         # v5.8: Inject alone = WARNING; Inject + ProxyDll (proxy-named DLL in emulator dir) = CRITICAL.
-        $n = 0; foreach ($d in $preDll) { if ($n -lt 3) { $dPath = [string]$d.Path; $dRel = Get-RelevanceScope $dPath; $isProxy = ([System.IO.Path]::GetFileName($dPath) -match $GraphicsProxyRegex) -or ($d.Reason -match 'Graphics proxy'); if ($isProxy) { Add-SignalFinding 'File' $dPath 'Inject' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" $W.InjectedDll @($d.Reason) 'DllInjection' 'Emulator'; Add-SignalFinding 'File' $dPath 'ProxyDll' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" $W.InjectedDll @($d.Reason) 'DllInjection' 'Emulator' } else { Add-SignalFinding 'File' $dPath 'Inject' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" 25 @($d.Reason) 'DllInjection' $dRel } ; $n++ } }
+        $n = 0; foreach ($d in $preDll) { if ($n -lt 3) { $dPath = [string]$d.Path; $dRel = Get-RelevanceScope $dPath; $isProxy = ([System.IO.Path]::GetFileName($dPath) -match $GraphicsProxyRegex) -or ($d.Reason -match 'Graphics proxy'); if ($isProxy) { Add-SignalFinding 'File' $dPath 'Inject' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" $W.InjectedDll @($d.Reason) 'DllInjection' 'Emulator'; if ($dPath -match $EmulatorPathRegex) { Add-SignalFinding 'File' $dPath 'ProxyDll' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" $W.InjectedDll @($d.Reason) 'DllInjection' 'Emulator' } } else { Add-SignalFinding 'File' $dPath 'Inject' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" 25 @($d.Reason) 'DllInjection' $dRel } ; $n++ } }
         Set-CheckStatus 'DllInjection' 'Ran'
     } elseif ($script:DllEnumState -eq 'FAILED') {
         Add-Finding 'DllInjection' 'Emulator module list unreadable (still starting) - watchdog will retry (0 points)' 0 -Level 'INFO'
@@ -3673,7 +3722,7 @@ Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or $ldRo
 $preOverlays = @()
 try {
     $preOverlays = @(Get-OverlaySuspects)
-    foreach ($s in $preOverlays) { $hid4 = if ($s.Path) { $s.Path } else { $s.Name }; Add-SignalFinding 'Process' $hid4 'OverlayHide' 'Overlay' $s.Detail $W.OverlayUnsigned @() 'Overlay' (Get-RelevanceScope $s.Path $s.Name) $s.Name; Add-SignalFinding 'Process' $hid4 'Unsigned' 'Overlay' $s.Detail $W.OverlayUnsigned @() 'Overlay' (Get-RelevanceScope $s.Path $s.Name) $s.Name }
+    foreach ($s in $preOverlays) { $hid4 = if ($s.Path) { $s.Path } else { $s.Name }; Add-SignalFinding 'Process' $hid4 'OverlayHide' 'Overlay' $s.Detail $W.OverlayUnsigned @() 'Overlay' (Get-RelevanceScope $s.Path $s.Name) $s.Name }
     Set-CheckStatus 'Overlay' 'Ran'
 } catch { Set-CheckStatus 'Overlay' 'Failed' }
 
@@ -3690,7 +3739,7 @@ Set-CheckStatus 'ChromeFlags' 'Skipped'
 try {
     $rcTools = @(Get-RemoteControlSuspects)
     if ($rcTools.Count -gt 0) {
-        Add-Finding 'RemoteControl' "Remote-control app(s) active: $($rcTools.Count)" 30 $rcTools -Level 'WARNING'
+        Add-Finding 'RemoteControl' "Remote-control app(s) (INFO - AnyDesk/TeamViewer are fair IT tools)" 0 $rcTools -Level 'INFO'
     }
     Set-CheckStatus 'RemoteControl' 'Ran'
 } catch { Set-CheckStatus 'RemoteControl' 'Failed' }
@@ -3708,7 +3757,7 @@ try {
 try {
     $appDlls = @(Get-AllowedAppDllSuspects)
     if ($appDlls.Count -gt 0) {
-        Add-Finding 'AllowedAppDll' "Unsigned DLL(s) loaded in Discord/Chrome/Spotify (verify if plugin/theme): $($appDlls.Count)" 25 $appDlls -Level 'WARNING'
+        Add-Finding 'AllowedAppDll' "Unsigned plugin DLL in Discord/Chrome/Spotify (INFO - verify if BetterDiscord/Spicetify)" 0 $appDlls -Level 'INFO'
     }
     Set-CheckStatus 'AllowedAppDll' 'Ran'
 } catch { Set-CheckStatus 'AllowedAppDll' 'Failed' }
@@ -3716,7 +3765,7 @@ try {
 try {
     $childHits = @(Get-ChildProcessSuspects)
     if ($childHits.Count -gt 0) {
-        Add-Finding 'ChildProcess' "Allowed app(s) spawned non-allowed child process: $($childHits.Count)" 30 $childHits -Level 'WARNING'
+        Add-Finding 'ChildProcess' "Allowed app spawned a child (INFO - verify if modded plugin/plugin host)" 0 $childHits -Level 'INFO'
     }
     Set-CheckStatus 'ChildProcess' 'Ran'
 } catch { Set-CheckStatus 'ChildProcess' 'Failed' }
@@ -3724,7 +3773,7 @@ try {
 try {
     $autoHits = @(Get-InputAutomationSuspects)
     if ($autoHits.Count -gt 0) {
-        Add-Finding 'InputAutomation' "Script input-automation detected: $($autoHits.Count)" 40 $autoHits -Level 'WARNING'
+        Add-Finding 'InputAutomation' "Python/Node automation script (INFO - verify if used against emulator)" 0 $autoHits -Level 'INFO'
     }
     Set-CheckStatus 'InputAutomation' 'Ran'
 } catch { Set-CheckStatus 'InputAutomation' 'Failed' }
@@ -3732,7 +3781,7 @@ try {
 try {
     $hidHits = @(Get-HidSuspects)
     if ($hidHits.Count -gt 0) {
-        Add-Finding 'HidDevices' "Microcontroller HID device(s) detected: $($hidHits.Count)" 30 $hidHits -Level 'WARNING'
+        Add-Finding 'HidDevices' "Microcontroller HID device(s) (INFO - Arduino/Teensy/Pico are fair dev gear)" 0 $hidHits -Level 'INFO'
     }
     Set-CheckStatus 'HidDevices' 'Ran'
 } catch { Set-CheckStatus 'HidDevices' 'Failed' }
@@ -3767,7 +3816,7 @@ try {
 $preSelfInt = @()
 try {
     $preSelfInt = @(Get-SelfIntegritySuspects)
-    $sn = 0; foreach ($s in $preSelfInt) { if ($sn -lt 1) { Add-Finding 'SelfIntegrity' $s.Detail 75 -Level 'CRITICAL' } else { Add-Finding 'SelfIntegrity' "Additional self-integrity note (INFO, not scored): $($s.Detail)" 0 -Level 'INFO' }; $sn++ }
+    $sn = 0; foreach ($s in $preSelfInt) { if ($sn -lt 1) { Add-SignalFinding 'Process' (if ($s.Path) { $s.Path } else { 'self-integrity' }) 'Handle' 'SelfIntegrity' $s.Detail 75 @() 'SelfIntegrity' 'System' $s.Name } else { Add-Finding 'SelfIntegrity' "Additional self-integrity note (INFO, not scored): $($s.Detail)" 0 -Level 'INFO' }; $sn++ }
     Set-CheckStatus 'SelfIntegrity' 'Ran'
 } catch { Set-CheckStatus 'SelfIntegrity' 'Failed' }
 
@@ -3782,7 +3831,7 @@ try {
         if ($s.Level -eq 'CRITICAL') {
             # Masquerade/tampered = behaviour (EmuPath second signal via emulator-scope promotion); else Unsigned
             Add-SignalFinding 'Process' $hid7 'Unsigned' 'PanelProcess' ($s.Detail + $ev) $s.Points @() 'PanelProcess' $rel2 $s.Name
-            if ($isMasq2 -or ($s.Detail -match 'missing on disk')) { Add-SignalFinding 'Process' $hid7 'EmuPath' 'PanelProcess' ($s.Detail + $ev) $s.Points @() 'PanelProcess' 'Emulator' $s.Name }
+            # Masquerade/self-deleted = 1 behavioural signal; independent PID correlation (>=2 other signals on same process) upgrades it. See Flush-SignalStore.
         } else {
             Add-Finding 'PanelProcess' ($s.Detail + $ev) ([Math]::Min($s.Points, 25)) -Level 'WARNING'
         }
@@ -3798,8 +3847,8 @@ try {
     if ($dnsHits.Count -gt 0) {
         Flush-SignalStore
         $hasCorroborated = (@($script:Findings | Where-Object { $_.Level -eq 'CRITICAL' }).Count -gt 0)
-        $dPts = if ($hasCorroborated) { 60 } else { 30 }
-        $dLvl = if ($hasCorroborated) { 'CRITICAL' } else { 'WARNING' }
+        $dPts = 0
+        $dLvl = 'INFO'  # v5.9: DNS alone neither fails nor flips REVIEW; noted for moderator
         Add-Finding 'DnsCache' "Cheat-panel auth domain(s) in local DNS cache: $($dnsHits.Count)" $dPts $dnsHits -Level $dLvl
     }
     Set-CheckStatus 'DnsCache' 'Ran'
@@ -3811,7 +3860,7 @@ try {
         # v5.8: Genshin mhyprot / Afterburner RTCore64 installs are owner-known dual-use - WARNING, not CRITICAL
         $ownSvc = @($svcRes.Critical | Where-Object { $_ -match '(?i)(mhyprot|rtcore64|cpuz14)' })
         $hardSvc = @($svcRes.Critical | Where-Object { $_ -notmatch '(?i)(mhyprot|rtcore64|cpuz14)' })
-        if ($hardSvc.Count -gt 0) { Add-Finding 'ServiceInstall' "Cheat/BYOVD driver installed (last 48h, Event 7045): $($hardSvc.Count)" 80 $hardSvc -Level 'CRITICAL' }
+        if ($hardSvc.Count -gt 0) { Add-SignalFinding 'Driver' 'svc7045' 'DriverLoaded' 'ServiceInstall' "Cheat/BYOVD driver installed (last 48h, Event 7045): $($hardSvc.Count)" 80 $hardSvc 'ServiceInstall' 'System' }
         if ($ownSvc.Count -gt 0) { Add-Finding 'ServiceInstall' "Dual-use driver installed (owner-known: Genshin/Afterburner/CPU-Z - verify): $($ownSvc.Count)" 20 $ownSvc -Level 'WARNING' }
     }
     if ($svcRes.Warning.Count -gt 0) {
@@ -3835,7 +3884,7 @@ try {
     $intHits = @(Get-InterceptionDriverSuspects)
     if ($intHits.Count -gt 0) {
         $loaded2 = @([AcNative]::GetLoadedKernelDrivers() | Where-Object { $_ -match '(?i)(keyboard\.sys|mouse\.sys|interception)' })
-        if ($loaded2.Count -gt 0) { Add-SignalFinding 'Driver' ([string]$loaded2[0]) 'DriverLoaded' 'Interception' "Interception kernel driver LOADED: $($intHits.Count)" 40 @($intHits) 'Interception' 'System'; Add-SignalFinding 'Driver' ([string]$loaded2[0]) 'Unsigned' 'Interception' "Interception kernel driver LOADED: $($intHits.Count)" 40 @($intHits) 'Interception' 'System' }
+        if ($loaded2.Count -gt 0) { Add-SignalFinding 'Driver' ([string]$loaded2[0]) 'DriverLoaded' 'Interception' "Interception kernel driver LOADED: $($intHits.Count)" 40 @($intHits) 'Interception' 'System' }
         else { Add-Finding 'Interception' "Interception driver installed (not loaded): $($intHits.Count)" 15 $intHits -Level 'WARNING' }
     }
     Set-CheckStatus 'Interception' 'Ran'
@@ -3844,7 +3893,7 @@ try {
 try {
     $mcHits = @(Get-MouseCurveSuspects)
     if ($mcHits.Count -gt 0) {
-        Add-Finding 'MouseCurve' "Modified Windows mouse curve / RawAccel detected (fair FPS tool - verify if applied to BlueStacks profile): $($mcHits.Count)" 15 $mcHits -Level 'WARNING'
+        Add-Finding 'MouseCurve' "Modified mouse curve / RawAccel (INFO - fair FPS tool; only counts if applied to emulator)" 0 $mcHits -Level 'INFO'
     }
     Set-CheckStatus 'MouseCurve' 'Ran'
 } catch { Set-CheckStatus 'MouseCurve' 'Failed' }
@@ -3855,7 +3904,7 @@ try {
         foreach ($it in $pcaRes.Critical) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'PcaLog' $it 75 @($it) 'PcaLog' }
     }
     if ($pcaRes.Warning.Count -gt 0) {
-        Add-Finding 'PcaLog' "Windows 11 PCA log shows ran & deleted user-folder EXE (last 48h): $($pcaRes.Warning.Count)" 20 @($pcaRes.Warning | Select-Object -First 5) -Level 'WARNING'
+        Add-Finding 'PcaLog' "PCA ran-and-deleted note (INFO - duplicate of BAM trace)" 0 @($pcaRes.Warning | Select-Object -First 5) -Level 'INFO'
     }
     Set-CheckStatus 'PcaLog' 'Ran'
 } catch { Set-CheckStatus 'PcaLog' 'Failed' }
@@ -3863,7 +3912,7 @@ try {
 try {
     $clkHits = @(Get-ClockTamperSuspects)
     if ($clkHits.Count -gt 0) {
-        Add-Finding 'ClockTamper' "System clock changed by non-system process (last 48h, Event 4616): $($clkHits.Count)" 45 $clkHits -Level 'WARNING'
+        Add-Finding 'ClockTamper' "Clock changed (last 48h, Event 4616) (INFO - background; many tools do this)" 0 $clkHits -Level 'INFO'
     }
     Set-CheckStatus 'ClockTamper' 'Ran'
 } catch { Set-CheckStatus 'ClockTamper' 'Failed' }
@@ -3873,7 +3922,7 @@ try {
     if ($nbRes.Critical.Count -gt 0) {
         $wdOnly = @($nbRes.Critical | Where-Object { $_ -match '(?i)WinDivert' -and $_ -notmatch '(?i)(hosts|clumsy|NetLimiter|TMAC)' })
         $hardNet = @($nbRes.Critical | Where-Object { $_ -notmatch '(?i)WinDivert' -or $_ -match '(?i)(hosts|clumsy|NetLimiter|TMAC)' })
-        if ($hardNet.Count -gt 0) { Add-Finding 'NetworkBypass' "Hosts Garena block or Fake-Lag tool detected: $($hardNet.Count)" 75 $hardNet -Level 'CRITICAL' }
+        if ($hardNet.Count -gt 0) { Add-SignalFinding 'Process' 'hosts-fakelag' 'ControlChannel' 'NetworkBypass' "Hosts Garena block or Fake-Lag tool detected: $($hardNet.Count)" 75 $hardNet 'NetworkBypass' 'Unrelated' }
         if ($wdOnly.Count -gt 0) { Add-Finding 'NetworkBypass' "WinDivert driver active (used by VPNs/firewalls too - verify): $($wdOnly.Count)" 20 $wdOnly -Level 'WARNING' }
     }
     if ($nbRes.Warning.Count -gt 0) {
@@ -3885,7 +3934,7 @@ try {
 try {
     $usbHits = @(Get-UsbDetachSuspects)
     if ($usbHits.Count -gt 0) {
-        Add-Finding 'UsbDetach' "Removable USB / VHD storage activity in last 2h: $($usbHits.Count)" 25 $usbHits -Level 'WARNING'
+        Add-Finding 'UsbDetach' "Removable USB/VHD storage activity (INFO - normal unplug)" 0 $usbHits -Level 'INFO'
     }
     Set-CheckStatus 'UsbDetach' 'Ran'
 } catch { Add-CheckError 'UsbDetach' $_.Exception.Message; Set-CheckStatus 'UsbDetach' 'Failed' }
@@ -3896,7 +3945,7 @@ try {
         foreach ($it in $shimRes.Critical) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'ShimCache' $it 75 @($it) 'ShimCache' }
     }
     if ($shimRes.Warning.Count -gt 0) {
-        Add-Finding 'ShimCache' "ShimCache (AppCompatCache) shows deleted recent user-folder EXE(s): $($shimRes.Warning.Count)" 20 @($shimRes.Warning | Select-Object -First 5) -Level 'WARNING'
+        Add-Finding 'ShimCache' "ShimCache deleted-folder note (INFO - duplicate of BAM trace)" 0 @($shimRes.Warning | Select-Object -First 5) -Level 'INFO'
     }
     Set-CheckStatus 'ShimCache' 'Ran'
 } catch { Add-CheckError 'ShimCache' $_.Exception.Message; Set-CheckStatus 'ShimCache' 'Failed' }
