@@ -7,4 +7,5 @@
 #>
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $global:UN_ForceMode = 'HARD'
-irm ("https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=" + (Get-Date -UFormat %s)) | iex
+$cb = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+irm "https://raw.githubusercontent.com/mahadidev/UN-PC-Check/main/UN_AntiCheat.ps1?v=$cb" | iex
