@@ -1,11 +1,39 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.4.4 - HOTFIX BLUESTACKS RECURSION HANG + LOW-NOISE HISTORY)
+ UN_AntiCheat.ps1  (v5.8 - 2-SIGNAL CORROBORATION: SUPPRESS FAIR FILES, STILL CATCH RENAMED CHEATS)
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
 
  [OFFLINE MODE] Zero data leaves your PC. All results are displayed
  locally for live moderator review.
+
+ v5.8 UPGRADES (False-Positive Fix)
+   - 2-SIGNAL CORROBORATION ENGINE: an item is CRITICAL (FAIL) only
+     when 2+ independent behavioural signals coincide (unsigned +
+     handle/inject, proxy DLL in emulator, unsigned driver, ...) or
+     it is a curated exact known-panel match. A single signal is
+     WARNING at most. One execution (BAM/RecycleBin/USN/Prefetch/PCA/
+     ShimCache) now counts as ONE signal, not 5-6 separate findings.
+   - RELEVANCE SCOPING: items with no connection to the emulator /
+     Free Fire (Desktop portable exe, Genshin driver, ReShade in a
+     game folder, ...) are suppressed with only an anonymous count.
+   - NAME-KEYWORD DEMOTION: bare keywords (bypass/headshot/spoofer/
+     stream mode/macro ff) no longer trigger findings alone; they only
+     prioritise. Allowlist checks now run BEFORE the keyword branch.
+   - Driver owner check: known dual-use drivers (Afterburner
+     RTCore64, CPU-Z, Genshin mhyprot, ...) are INFO when owner-known.
+   - Built-in feature fixes: BlueStacks' own HD-Adb.exe exempt,
+     RepeatedTap threshold 4 -> 20, Interception counts only when
+     loaded, signed OBS/Discord stream-mode (0x11) exempt, signed
+     mouse tools (Logitech/Bloody/XMouseButtonControl) INFO,
+     Process Lasso INFO.
+   - Noise cuts: per-category score caps (max 3 scored entities per
+     category), timeline dedup, post-match timeline capped at 25
+     lines, HTML evidence capped at 4 items + visible score, dead
+     code (Get-DeletedExes, Get-ChromeFlagSuspects) removed.
+   - HARD allowlist blocking (Wait-AllowlistClean) is UNCHANGED.
+   - Rollback: set $script:UseCorroborationEngine = $false to restore
+     v5.7 behaviour. Versioned backup: UN_AntiCheat.v57.bak.
 
  v4.1 UPGRADES
    - PASS / REVIEW / FAIL verdicts + compact Checks Ran table (Ran/Failed/Skipped).
@@ -62,7 +90,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.4.4'
+$script:Version              = '5.8'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -91,10 +119,13 @@ $BamIgnorePatterns = @(
     'chrome_installer', 'OneDriveSetup', 'dismhost', 'MpCmdRun',
     'VC_redist\.(x86|x64)\.exe', 'wixstdba\.exe', 'python-\d+\.\d+\.\d+(-amd64)?\.exe',
     'MSI Center\.exe', 'AppData\\Local\\Packages\\9426MICRO-STARINTERNATIONAL',
-    'AppData\\Local\\Discord\\app-', '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\'
+    'AppData\\Local\\Discord\\app-', '\\\{[0-9A-Fa-f-]{36}\}\\\.(cr|be|ba)\\',
+    'ProcessLasso', 'ProcessGovernor', 'reshade', 'enbseries', 'ReShade', 'CPUID\\CPU-Z', 'MSI Afterburner',
+    'RivaTuner', 'Geforce Experience', 'HWiNFO', 'mhyprot', 'HoYoverse', 'Genshin',
+    'XMouseButtonControl', 'OscarEditor', 'MacroGamer'
 )
 $BamIgnoreRegex = '(?i)(' + ($BamIgnorePatterns -join '|') + ')'
-$BenignFileIgnoreRegex = '(?i)(MicrosoftEdgeUpdate|msedgewebview2|GoogleUpdate|Update\.exe|squirrel|setup|install|unins|redist|directx|dotnet|driver|mouse|keyboard|bluestacks|msi\s?app|ldplayer|memu|nvidia|geforce|amd|radeon|intel|realtek|steam|riot|valorant|epicgames|chrome|msedge|firefox|brave|opera|discord|obs-studio|obs64|medal|spotify|zoom|telegram|whatsapp|winrar|7z\d*|afterburner|rtss|lghub|razer|corsair|steelseries|dismhost|MpCmdRun|wixstdba|python-\d)'
+$BenignFileIgnoreRegex = '(?i)(MicrosoftEdgeUpdate|msedgewebview2|GoogleUpdate|Update\.exe|squirrel|setup|install|unins|redist|directx|dotnet|driver|mouse|keyboard|bluestacks|msi\s?app|ldplayer|memu|nvidia|geforce|amd|radeon|intel|realtek|steam|riot|valorant|epicgames|chrome|msedge|firefox|brave|opera|discord|obs-studio|obs64|medal|spotify|zoom|telegram|whatsapp|winrar|7z\d*|afterburner|rtss|lghub|razer|corsair|steelseries|dismhost|MpCmdRun|wixstdba|python-\d|reshade|enb\b|enbseries|processlasso|processgovernor|cpuid|cpu-z|hwinfo|mhyprot|hoyoverse|genshin|xmousebuttoncontrol|oscar-editor|macrogamer|rewasd|interception|rawaccel|windivert|taskbarx|memreduct|everything\\.exe|powertoys|lightshot|sharex|translucenttb)'
 $SafeHistoryFolderRegex = '(?i)^[A-Z]:\\(Program Files( \(x86\))?|Windows|Riot Games|Steam|SteamLibrary|Epic Games|ProgramData\\(Microsoft|Package Cache|BlueStacks[^\\]*|MSI[^\\]*|NVIDIA[^\\]*|AMD|Intel))\\|\\AppData\\(Local\\(Programs|Packages|Discord|Google|Microsoft|Medal|Steam|EpicGamesLauncher|Riot Games|BraveSoftware|Opera Software|Mozilla|Spotify|Zoom|Telegram Desktop|WhatsApp|GitHubDesktop)|Roaming\\(Spotify|Discord|Zoom|Telegram Desktop|Microsoft|Mozilla))\\'
 
 # Defender exclusion rules
@@ -105,7 +136,7 @@ $DefenderUserFolderRegex = '(?i)\\(Desktop|Downloads|Temp|AppData|Documents)(\\|
 # Path-less fallback restricted ONLY to protected Windows kernel/system processes
 $TrustedSystemRegex   = '^(Idle|System|Registry|Memory Compression|csrss|lsass|services|wininit|winlogon|smss|svchost|MsMpEng|MpDefenderCoreService|DefenderSessionHelper|NisSrv|vmmem.*)$'
 # Approved Authenticode signers for signature-based handle trust (prevents renamed unsigned cheats)
-$TrustedSignerRegex   = '(?i)(^(Microsoft )?Windows Store package$|^Microsoft Windows OS Binary$|(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve|Riot Games(,? Inc\.?)?|Epic Games(,? Inc\.?)?|Google LLC|Logitech[^,\"]*|Razer[^,\"]*|Corsair[^,\"]*|SteelSeries[^,\"]*|ASUSTeK[^,\"]*|Giga-Byte[^,\"]*|Realtek[^,\"]*|Spotify[^,\"]*|Brave Software[^,\"]*|Opera Norway[^,\"]*|Mozilla[^,\"]*|Telegram[^,\"]*|Zoom Video[^,\"]*|Adobe[^,\"]*|GitHub[^,\"]*|Python Software Foundation)"?(,|$))'
+$TrustedSignerRegex   = '(?i)(^(Microsoft )?Windows Store package$|^Microsoft Windows OS Binary$|(^|,\s*)CN="?(Microsoft Corporation|Microsoft Windows|BlueStack Systems(,? Inc\.?)?|MICRO-STAR INTERNATIONAL[^,\"]*|XuanZhi[^,\"]*|LDPlayer[^,\"]*|Microvirt[^,\"]*|NVIDIA Corporation|Advanced Micro Devices(,? Inc\.?)?|Intel Corporation|Medal B\.V\.|MedalTV|Medal Inc\.|Discord Inc\.?|OBS Project|Hugh Bailey|Valve Corp\.?|Valve|Riot Games(,? Inc\.?)?|Epic Games(,? Inc\.?)?|Google LLC|Logitech[^,\"]*|Razer[^,\"]*|Corsair[^,\"]*|SteelSeries[^,\"]*|ASUSTeK[^,\"]*|Giga-Byte[^,\"]*|Realtek[^,\"]*|Spotify[^,\"]*|Brave Software[^,\"]*|Opera Norway[^,\"]*|Mozilla[^,\"]*|Telegram[^,\"]*|Zoom Video[^,\"]*|Adobe[^,\"]*|GitHub[^,\"]*|Python Software Foundation|Bitdefender|Kaspersky[^,\"]*|ESET[^,\"]*|Guru3D|RealTemp[^,\"]*|CPUID[^,\"]*|Hardware Info[^,\"]*)"?(,|$))'
 
 # ---------------------------------------------------------------
 # ALLOWLIST MODE (HARD MODE) - ADD APPROVED APPS HERE ONE BY ONE
@@ -131,7 +162,7 @@ $AllowedApps = @(
 
 $RemoteControlRegex = '(?i)^(AnyDesk|TeamViewer.*|remoting_host|RustDesk|parsecd|parsec|UltraViewer.*|Supremo|scrcpy.*|vysor.*|airdroid.*|apowermirror.*|letsview.*|mobizen.*|spacedesk.*)$'
 $LolBinRegex        = '(?i)^(cmd|wscript|cscript|mshta|regsvr32|rundll32|powershell|pwsh|msiexec)$'
-$ShortLivedNoisyProcRegex = '(?i)^(conhost|backgroundtaskhost|svchost|dllhost|taskhostw|wmiprvse|searchprotocolhost|searchfilterhost|runtimebroker|smartscreen|consent|werfault|wermgr|compattelrunner|sppsvc|audiodg|tiworker|trustedinstaller|msiexec|rundll32|cmd|powershell|pwsh|reg|sc|net|net1|find|findstr|where|whoami|ping|timeout|choice|cscript|wscript|wevtutil|schtasks|tasklist|wuauclt|usocoreworker|mousocoreworker|musnotification|sihclient|mpcmdrun|msmpeng|nissrv|dismhost|cleanmgr|devicecensus|gamebarpresencewriter|crossdeviceresume|ctfmon|textinputhost|filecoauth|git|node|adb|hd-adb|nox_adb|notepad|chrome|msedge|firefox|opera|brave|discord|nvcontainer|nvdisplay\.container|nvidia.*|amdrsserv|obs64|medal|steam.*|explorer|sihost|fontdrvhost|dwm|csrss|lsass|services|smss|wininit|winlogon|spoolsv|searchindexer|taskmgr|wermgr|prevhost|pickerhost|openconsole|windowsterminal|hd-player|hd-frontend|hd-agent|bstksvc|dnplayer|memu.*|projecttitan|googleupdate|microsoftedgeupdate)$'
+$ShortLivedNoisyProcRegex = '(?i)^(conhost|backgroundtaskhost|svchost|dllhost|taskhostw|taskhost.*|taskeng|wmiprvse|searchprotocolhost|searchfilterhost|runtimebroker|smartscreen|consent|werfault|wermgr|compattelrunner|sppsvc|audiodg|tiworker|trustedinstaller|msiexec|rundll32|cmd|powershell|pwsh|reg|sc|net|net1|find|findstr|where|whoami|ping|timeout|choice|cscript|wscript|wevtutil|schtasks|tasklist|wuauclt|usoclient|usocoreworker|mousocoreworker|musnotification|sihclient|mpcmdrun|msmpeng|nissrv|dismhost|cleanmgr|devicecensus|gamebarpresencewriter|crossdeviceresume|ctfmon|textinputhost|filecoauth|comppkgsrv|uieorchestrator.*|securityhealthhost|ucpdmgr|speechmodeldownload|defrag|disksnapshot|dstokenclean|dmclient|ngentask|ngen|mscorsvw|apphostregistrationverifier|elevation_service|sdbinst|waasmedicagent|mobsync|backgrounddownload|chrmstp|crashpad_handler|software_reporter_tool|braveupdate|discordhookhelper.*|nvoawrappercache|oawrapper|ffmpeg|ffprobe|git|node|adb|hd-adb|nox_adb|notepad|chrome|msedge|firefox|opera|brave|discord|nvcontainer|nvdisplay\.container|nvidia.*|amdrsserv|obs64|medal|steam.*|explorer|sihost|fontdrvhost|dwm|csrss|lsass|services|smss|wininit|winlogon|spoolsv|searchindexer|taskmgr|prevhost|pickerhost|openconsole|windowsterminal|hd-player|hd-frontend|hd-agent|bstksvc|dnplayer|memu.*|projecttitan|googleupdate|microsoftedgeupdate)$'
 $WatchFileExts      = @('.exe', '.dll', '.sys', '.bat', '.ps1', '.apk')
 
 # ---------------------------------------------------------------
@@ -166,6 +197,39 @@ $EmulatorSignerRegex   = '(?i)(BlueStack|MICRO-STAR|\bMSI\b|XuanZhi|LDPlayer|Mic
 $GraphicsProxyRegex  = '(?i)^(opengl32|d3d11|d3d9|dxgi|glew32)\.dll$'
 $GraphicsSignerRegex = '(?i)(Microsoft|BlueStack|NVIDIA|Advanced Micro Devices|\bAMD\b|\bIntel\b)'
 $KnownGoodDllHashes  = @()
+
+# ---------------------------------------------------------------
+# v5.8 2-SIGNAL CORROBORATION ENGINE
+# ---------------------------------------------------------------
+# Rollback switch: $false restores v5.7 behaviour (direct Add-Finding).
+$script:UseCorroborationEngine = $true
+# Behavioural signal IDs (name keywords are NOT a signal - only a NameHit hint)
+$BehaviourSignalIds = @('Unsigned','Handle','Inject','ProxyDll','EmuPath','ConfigTamper','DriverLoaded','OverlayHide','ControlChannel','ExecTrace','KnownExact')
+# Curated exact known-panel matches (exact filename / hash equality ONLY - never substrings)
+$TierAExactNames = @('ninjahax.exe','nexorahax.exe','ninja_hax.exe','ninjahax_panel.exe','nexora_panel.exe','ffpanel.exe','ff_hax.exe','ninjahax_panel.exe','modpanel.exe','aimbotpanel.exe','cheatpanel.exe','externalpanel.exe')
+$TierAExactHashes = @()
+# Emulator / Free Fire relevance roots (tuned per known emulator installs + HD-Adb parent dirs)
+$EmulatorPathRegex = '(?i)(BlueStacks|BlueStacks_nxt|BlueStacks_msi\d|MSI App Player|LDPlayer|MEmu|Microvirt|SmartGaGa|ProjectTitan|Nox|com\.dts\.freefire|Free Fire)'
+$FFPathRegex = '(?i)(com\.dts\.freefire|Free Fire|Garena.*freefire|FreeFire)'
+# Per-category score ceilings: beyond these, extra entities add no points (only info lines)
+$CategoryCaps = @{ Panels=30; Handles=30; Dlls=30; ImGui=20; Config=25; Drivers=40; Execution=25; Overlay=25; SelfInt=25 }
+# Known dual-use driver owners (owner-known + loaded = INFO unless it also touches Free Fire)
+$DualUseDriverOwners = @(
+    @{ File='mhyprot(.sys)?$'; Owner='HoYoverse/Genshin anti-cheat' },
+    @{ File='rtcore64\.sys$'; Owner='MSI Afterburner / RivaTuner' },
+    @{ File='cpuz14\d\.sys$'; Owner='CPU-Z (CPUID)' },
+    @{ File='msio64\.sys$'; Owner='MSI Afterburner / Dragon Center' },
+    @{ File='ene\.sys$'; Owner='ENE eKophy / RGB' },
+    @{ File='dbutil_2_3\.sys$'; Owner='Dell / Gigabyte RGB' },
+    @{ File='rtcore\.sys$'; Owner='MSI Afterburner' },
+    @{ File='hwmonitor\.sys$'; Owner='HWiNFO' },
+    @{ File='glckio2\.sys$'; Owner='GIGABYTE RGB Fusion' }
+)
+# 5 execution-trace sources collapse into ONE ExecTrace signal per file
+$ExecutionTraceSources = @('BAM','RecycleBin','USN','Prefetch','PcaLog','ShimCache')
+$script:SignalStore = @{}
+$script:SuppressedCount = 0
+$script:TimelineSeen = @{}
 
 # ---------------------------------------------------------------
 # SCORING WEIGHTS
@@ -296,7 +360,133 @@ function Initialize-PinnedHeader {
     try { $script:HeaderBottomRow = [Console]::CursorTop } catch { $script:HeaderBottomRow = 0 }
 }
 
+function Get-SystemSecurityPosture {
+    $rows = New-Object System.Collections.ArrayList
+
+    # 1. Secure Boot (UEFI)
+    $sbVal = 'LEGACY BIOS / N/A'; $sbState = 'WARN'
+    try {
+        $sbOk = Confirm-SecureBootUEFI -ErrorAction Stop
+        if ($sbOk) { $sbVal = 'ON';  $sbState = 'OK' }
+        else       { $sbVal = 'OFF'; $sbState = 'WARN' }
+    } catch {
+        $sbVal = 'LEGACY BIOS / N/A'; $sbState = 'WARN'
+    }
+    [void]$rows.Add([pscustomobject]@{ Label = 'Secure Boot (UEFI)'; Value = $sbVal; State = $sbState })
+
+    # 2. Memory Integrity (HVCI)
+    $hvciVal = 'OFF'; $hvciState = 'WARN'; $hvciRunning = $false
+    try {
+        $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName 'Win32_DeviceGuard' -ErrorAction Stop
+        if ($dg -and $dg.SecurityServicesRunning -and ($dg.SecurityServicesRunning -contains 2)) {
+            $hvciRunning = $true
+            $hvciVal     = 'ON'
+            $hvciState   = 'OK'
+        } else {
+            $hReg = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -Name 'Enabled' -ErrorAction SilentlyContinue).Enabled
+            if ($null -ne $hReg -and [int]$hReg -eq 1) { $hvciVal = 'OFF (Pending Reboot)'; $hvciState = 'WARN' }
+            else                                        { $hvciVal = 'OFF'; $hvciState = 'WARN' }
+        }
+    } catch {
+        try {
+            $hReg = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -Name 'Enabled' -ErrorAction SilentlyContinue).Enabled
+            if ($null -ne $hReg -and [int]$hReg -eq 1) { $hvciVal = 'ON (Reg)'; $hvciState = 'OK' }
+            else                                        { $hvciVal = 'OFF';      $hvciState = 'WARN' }
+        } catch {
+            $hvciVal = 'OFF'; $hvciState = 'WARN'
+        }
+    }
+    [void]$rows.Add([pscustomobject]@{ Label = 'Memory Integrity (HVCI)'; Value = $hvciVal; State = $hvciState })
+
+    # 3. Microsoft Vulnerable Driver Blocklist
+    $vdbVal = 'DEFAULT'; $vdbState = 'WARN'
+    try {
+        $vdbReg = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name 'VulnerableDriverBlocklistEnable' -ErrorAction Stop).VulnerableDriverBlocklistEnable
+        if ($null -ne $vdbReg -and [int]$vdbReg -eq 0) { $vdbVal = 'OFF'; $vdbState = 'WARN' }
+        elseif ($null -ne $vdbReg -and [int]$vdbReg -eq 1) { $vdbVal = 'ON'; $vdbState = 'OK' }
+    } catch {
+        $osBld = 0
+        try { $osBld = [int][Environment]::OSVersion.Version.Build } catch {}
+        if ($hvciRunning -or $osBld -ge 22621) { $vdbVal = 'ON (Default)'; $vdbState = 'OK' }
+        else                                    { $vdbVal = 'OFF (Not Set)'; $vdbState = 'WARN' }
+    }
+    [void]$rows.Add([pscustomobject]@{ Label = 'Vulnerable Driver Blocklist'; Value = $vdbVal; State = $vdbState })
+
+    # 4. Driver Signature Enforcement & Kernel Debug
+    $dseVal = 'PROTECTED (DSE ON)'; $dseState = 'OK'
+    try {
+        $sso = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'SystemStartOptions' -ErrorAction SilentlyContinue).SystemStartOptions
+        $flags = @()
+        if ($sso -match '(?i)\bTESTSIGNING\b')               { $flags += 'TEST-SIGNING' }
+        if ($sso -match '(?i)\bDISABLE_INTEGRITY_CHECKS\b')  { $flags += 'DSE OFF' }
+        if ($sso -match '(?i)(^|\s)DEBUG(\s|=|$)')           { $flags += 'KERNEL DEBUG' }
+        if ($flags.Count -gt 0) {
+            $dseVal   = 'BYPASSED (' + ($flags -join ', ') + ')'
+            $dseState = 'CRIT'
+        }
+    } catch { }
+    [void]$rows.Add([pscustomobject]@{ Label = 'Driver Signature / Debug'; Value = $dseVal; State = $dseState })
+
+    # 5. Windows Security (Microsoft Defender)
+    $defVal = 'OFF / UNAVAILABLE'; $defState = 'WARN'
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        if ($mp.AntivirusEnabled -and $mp.RealTimeProtectionEnabled) {
+            if ($mp.IsTamperProtected) { $defVal = 'ON (Real-Time + Tamper)'; $defState = 'OK' }
+            else                       { $defVal = 'ON (Real-Time ON, Tamper OFF)'; $defState = 'OK' }
+        } else {
+            $offList = @()
+            if (-not $mp.AntivirusEnabled)          { $offList += 'AV OFF' }
+            if (-not $mp.RealTimeProtectionEnabled) { $offList += 'Real-Time OFF' }
+            if (-not $mp.IsTamperProtected)         { $offList += 'Tamper OFF' }
+            $defVal   = 'OFF (' + ($offList -join ', ') + ')'
+            $defState = 'WARN'
+        }
+    } catch {
+        try {
+            $drt = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection' -Name 'DisableRealtimeMonitoring' -ErrorAction SilentlyContinue).DisableRealtimeMonitoring
+            if ($null -ne $drt -and [int]$drt -eq 1) { $defVal = 'OFF (Real-Time Disabled)'; $defState = 'WARN' }
+            else                                      { $defVal = 'OFF / 3rd-Party AV';      $defState = 'WARN' }
+        } catch {
+            $defVal = 'OFF / 3rd-Party AV'; $defState = 'WARN'
+        }
+    }
+    [void]$rows.Add([pscustomobject]@{ Label = 'Windows Security (Defender)'; Value = $defVal; State = $defState })
+
+    return ,$rows
+}
+
+function Write-SystemSecurityStatusBox($Posture) {
+    if (-not $Posture -or $Posture.Count -eq 0) { return }
+    $bxH = [string]([char]0x2500); $bxV = [string]([char]0x2502)
+    $bxTL = [char]0x250C; $bxTR = [char]0x2510; $bxBL = [char]0x2514; $bxBR = [char]0x2518
+    $bxML = [char]0x251C; $bxMR = [char]0x2524
+    Write-Host ''
+    Write-Host ('  ' + $bxTL + ($bxH * 74) + $bxTR) -ForegroundColor DarkGray
+    Write-Host ('  ' + $bxV) -NoNewline -ForegroundColor DarkGray
+    Write-Host ('  SYSTEM SECURITY STATUS (BIOS / KERNEL / WINDOWS SECURITY)').PadRight(74) -NoNewline -ForegroundColor Cyan
+    Write-Host $bxV -ForegroundColor DarkGray
+    Write-Host ('  ' + $bxML + ($bxH * 74) + $bxMR) -ForegroundColor DarkGray
+    foreach ($r in $Posture) {
+        $lbl = ('  ' + $r.Label).PadRight(32)
+        $tag = '[ ' + $r.Value + ' ]'
+        $col = if ($r.State -eq 'OK') { 'Green' } elseif ($r.State -eq 'CRIT') { 'Red' } else { 'Yellow' }
+        $pad = 74 - $lbl.Length - 3 - $tag.Length
+        if ($pad -lt 0) { $pad = 0 }
+        Write-Host ('  ' + $bxV) -NoNewline -ForegroundColor DarkGray
+        Write-Host $lbl -NoNewline -ForegroundColor Gray
+        Write-Host ':  ' -NoNewline -ForegroundColor DarkGray
+        Write-Host $tag -NoNewline -ForegroundColor $col
+        Write-Host (' ' * $pad) -NoNewline
+        Write-Host $bxV -ForegroundColor DarkGray
+    }
+    Write-Host ('  ' + $bxBL + ($bxH * 74) + $bxBR) -ForegroundColor DarkGray
+}
+
 Initialize-PinnedHeader
+$script:SecurityPosture = @(Get-SystemSecurityPosture)
+Write-SystemSecurityStatusBox $script:SecurityPosture
+Write-Host ''
 Write-Host ('  ' + [char]0x2022 + ' Initializing offline audit engine...') -ForegroundColor DarkGray
 
 # ---------------------------------------------------------------
@@ -575,11 +765,126 @@ public static class AcNative
         pids.CopyTo(res);
         return res;
     }
+
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr proc, uint access, out IntPtr tok);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool LookupPrivilegeValueW(string sys, string name, out LUID luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(IntPtr tok, bool disAll, ref TOKEN_PRIVILEGES newState, uint bufLen, IntPtr prev, IntPtr retLen);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool Module32FirstW(IntPtr snap, ref MODULEENTRY32W me);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool Module32NextW(IntPtr snap, ref MODULEENTRY32W me);
+    [DllImport("psapi.dll", SetLastError = true)]
+    static extern bool EnumProcessModulesEx(IntPtr proc, [Out] IntPtr[] mods, uint cb, out uint needed, uint filterFlag);
+    [DllImport("psapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern uint GetModuleFileNameExW(IntPtr proc, IntPtr mod, StringBuilder path, uint size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LUID { public uint LowPart; public int HighPart; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TOKEN_PRIVILEGES { public uint PrivilegeCount; public LUID Luid; public uint Attributes; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MODULEENTRY32W
+    {
+        public uint dwSize;
+        public uint th32ModuleID;
+        public uint th32ProcessID;
+        public uint GlblcntUsage;
+        public uint ProccntUsage;
+        public IntPtr modBaseAddr;
+        public uint modBaseSize;
+        public IntPtr hModule;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szModule;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExePath;
+    }
+
+    public static bool EnableDebugPrivilege()
+    {
+        IntPtr tok = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(GetCurrentProcess(), 0x0028, out tok)) return false;
+            LUID luid;
+            if (!LookupPrivilegeValueW(null, "SeDebugPrivilege", out luid)) return false;
+            var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = 0x00000002 };
+            return AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { return false; }
+        finally { if (tok != IntPtr.Zero) CloseHandle(tok); }
+    }
+
+    public static string[] GetProcessModulePaths(int pid)
+    {
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Primary: CreateToolhelp32Snapshot (TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32) with ERROR_BAD_LENGTH retry
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            IntPtr snap = CreateToolhelp32Snapshot(0x00000018, (uint)pid);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+            {
+                if (Marshal.GetLastWin32Error() == 24) { System.Threading.Thread.Sleep(25); continue; }
+                break;
+            }
+            try
+            {
+                var me = new MODULEENTRY32W();
+                me.dwSize = (uint)Marshal.SizeOf(typeof(MODULEENTRY32W));
+                if (Module32FirstW(snap, ref me))
+                {
+                    do
+                    {
+                        if (!string.IsNullOrEmpty(me.szExePath) && seen.Add(me.szExePath))
+                            paths.Add(me.szExePath);
+                    } while (Module32NextW(snap, ref me));
+                }
+            }
+            finally { CloseHandle(snap); }
+            if (paths.Count > 0) return paths.ToArray();
+            break;
+        }
+        // Fallback: OpenProcess(QUERY_INFORMATION | VM_READ) + EnumProcessModulesEx(LIST_MODULES_ALL)
+        IntPtr hProc = OpenProcess(0x0410, false, pid);
+        if (hProc != IntPtr.Zero)
+        {
+            try
+            {
+                uint needed = 0;
+                var mods = new IntPtr[1024];
+                if (EnumProcessModulesEx(hProc, mods, (uint)(mods.Length * IntPtr.Size), out needed, 0x03))
+                {
+                    int count = (int)Math.Min((long)(needed / (uint)IntPtr.Size), mods.Length);
+                    var sb = new StringBuilder(1024);
+                    for (int i = 0; i < count; i++)
+                    {
+                        sb.Clear();
+                        if (GetModuleFileNameExW(hProc, mods[i], sb, (uint)sb.Capacity) > 0)
+                        {
+                            string p = sb.ToString();
+                            if (!string.IsNullOrEmpty(p) && seen.Add(p)) paths.Add(p);
+                        }
+                    }
+                }
+            }
+            finally { CloseHandle(hProc); }
+        }
+        return paths.ToArray();
+    }
 }
 '@
 }
 
 [void][AcNative]::DisableQuickEdit()
+[void][AcNative]::EnableDebugPrivilege()
 if ([AcNative]::IsQuickEditEnabled()) {
     Write-Host "  [!] Could not disable QuickEdit. Do NOT click inside this window during the match." -ForegroundColor Yellow
 }
@@ -624,6 +929,112 @@ function Add-CheckError([string]$Check, [string]$Message) {
     [void]$script:CheckErrors.Add([pscustomobject]@{ Check = $Check; Error = $Message })
 }
 
+# ---------------------------------------------------------------
+# v5.8 CORROBORATION ENGINE HELPERS
+# ---------------------------------------------------------------
+function Get-EntityKey([string]$EntityType, [string]$Identity) {
+    if (-not $EntityType) { $EntityType = 'File' }
+    if (-not $Identity)   { $Identity = 'unknown' }
+    $norm = ([string]$Identity).Trim().ToLowerInvariant()
+    $norm = ($norm -replace 'spyper[^\\]*','spyper')  # strip per-run noise
+    return "$EntityType|$norm"
+}
+function Get-RelevanceScope([string]$Path, [string]$ProcessName = '', [string]$Target = '') {
+    $p = [string]$Path
+    if ($p -and $FFPathRegex -and ($p -match $FFPathRegex)) { return 'FF' }
+    if ($Target -and $FFPathRegex -and ($Target -match $FFPathRegex)) { return 'FF' }
+    if ($ProcessName -and $FFPathRegex -and ($ProcessName -match $FFPathRegex)) { return 'FF' }
+    if ($p -and $EmulatorPathRegex -and ($p -match $EmulatorPathRegex)) { return 'Emulator' }
+    if ($Target -and $EmulatorPathRegex -and ($Target -match $EmulatorPathRegex)) { return 'Emulator' }
+    if ($ProcessName -and $ProcessName -match '(?i)^(HD-Player|Bluestacks|dnplayer|LdVBoxHeadless|Ld9BoxHeadless|MEmuHeadless|MEmu|AndroidProcess|BstkSVC|HD-Adb)$') { return 'Emulator' }
+    if ($p -match '(?i)\.sys$') { return 'System' }
+    return 'Unrelated'
+}
+function Test-OwnerKnown([string]$DriverFileName) {
+    if (-not $DriverFileName) { return $null }
+    foreach ($o in $DualUseDriverOwners) {
+        if ($DriverFileName -match $o.File) { return $o.Owner }
+    }
+    return $null
+}
+function Test-TierAExact([string]$Path, [string]$FileName = '') {
+    $fn = if ($FileName) { $FileName } else { if ($Path) { [System.IO.Path]::GetFileName($Path) } else { '' } }
+    if (-not $fn) { return $false }
+    $fnLc = $fn.ToLowerInvariant()
+    foreach ($n in $TierAExactNames) { if ($fnLc -eq $n.ToLowerInvariant()) { return $true } }
+    if ($TierAExactHashes -and $TierAExactHashes.Count -gt 0 -and $Path -and (Test-Path -LiteralPath $Path)) {
+        try { $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash; if ($TierAExactHashes -contains $h) { return $true } } catch { }
+    }
+    return $false
+}
+function Add-SignalFinding([string]$EntityType, [string]$Identity, [string]$Signal, [string]$Category, [string]$Detail, [int]$Points = 25, [string[]]$Items = @(), [string]$Source = '', [string]$RelevanceHint = '', [string]$ProcessName = '', [string]$Target = '') {
+    if (-not $script:UseCorroborationEngine) { Add-Finding $Category $Detail $Points $Items; return }
+    $key = Get-EntityKey $EntityType $Identity
+    if (-not $script:SignalStore.ContainsKey($key)) {
+        $script:SignalStore[$key] = @{ EntityType = $EntityType; Identity = $Identity; Signals = @{}; NameHit = $false; Relevance = 'Unrelated'; MaxPoints = 0; Category = $Category; Detail = $Detail; Items = @(); Sources = @() }
+    }
+    $rec = $script:SignalStore[$key]
+    if ($Signal -and -not $rec.Signals.ContainsKey($Signal)) { $rec.Signals[$Signal] = @{ Source = $Source; Detail = $Detail; At = (Get-Date) } }
+    if ($Points -gt $rec.MaxPoints) { $rec.MaxPoints = $Points; $rec.Category = $Category; $rec.Detail = $Detail; $rec.Items = $Items }
+    elseif ($Items -and $Items.Count -gt 0 -and $rec.Items.Count -lt 5) { $rec.Items += $Items }
+    if ($Source -and -not ($rec.Sources -contains $Source)) { $rec.Sources += $Source }
+    if ($Identity -and ($Identity -match $CheatPanelNameRegex)) { $rec.NameHit = $true }
+    $rel = $RelevanceHint
+    if (-not $rel) { $rel = Get-RelevanceScope $Identity $ProcessName $Target }
+    # Relevance precedence: FF > Emulator > System > Unrelated
+    $rank = @{ Unrelated = 0; System = 1; Related = 2; Emulator = 3; FF = 4 }
+    if ($rank[$rel] -gt $rank[$rec.Relevance]) { $rec.Relevance = $rel }
+    # Promotion: Unrelated + (EmuPath/Inject/Handle) => Related (treat as Emulator-touching)
+    if ($rec.Relevance -eq 'Unrelated' -and ($rec.Signals.ContainsKey('EmuPath') -or $rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('Handle'))) { $rec.Relevance = 'Related' }
+    # Tier-A exact: single signal is enough
+    if (Test-TierAExact $Identity) { $rec.Signals['KnownExact'] = @{ Source = 'TierA'; Detail = 'Exact known-panel match'; At = (Get-Date) } }
+    Resolve-SignalGroup $key
+}
+function Resolve-SignalGroup([string]$Key) {
+    if (-not $script:UseCorroborationEngine) { return }
+    $rec = $script:SignalStore[$Key]
+    if (-not $rec) { return }
+    $sigCount = @($rec.Signals.Keys | Where-Object { $BehaviourSignalIds -contains $_ }).Count
+    $hasTierA = $rec.Signals.ContainsKey('KnownExact')
+    $isEmuRel = $rec.Relevance -in @('FF','Emulator','Related')
+    $isSystem = $rec.Relevance -eq 'System'
+    # System driver: owner-known => INFO unless it also touches emulator/FF
+    if ($isSystem -and -not $isEmuRel) {
+        $owner = Test-OwnerKnown $rec.Identity
+        if ($owner) { $rec.Signals.Remove('DriverLoaded'); return }
+    }
+    if ($rec.Relevance -eq 'Unrelated' -and -not $hasTierA) {
+        # Suppress unless 2 signals incl. emulator touch (handled by promotion above)
+        if (-not ($sigCount -ge 2 -and ($rec.Signals.ContainsKey('EmuPath') -or $rec.Signals.ContainsKey('Inject') -or $rec.Signals.ContainsKey('Handle')))) {
+            $script:SuppressedCount++
+            if (-not $rec.ContainsKey('SuppressedLogged')) { $rec.SuppressedLogged = $true }
+            return
+        }
+    }
+    if ($hasTierA -or ($isEmuRel -and $sigCount -ge 2)) {
+        # CRITICAL: 2-signal corroboration or curated exact match
+        $cap = $CategoryCaps[$rec.Category]; if (-not $cap) { $cap = 40 }
+        $pts = [Math]::Min($rec.MaxPoints, $cap + 40)
+        if ($pts -lt 50) { $pts = 50 }
+        if (-not $rec.ContainsKey('Emitted')) { $rec.Emitted = $true; Add-Finding $rec.Category $rec.Detail $pts $rec.Items -Level 'CRITICAL' }
+    } elseif ($isEmuRel -or $isSystem) {
+        # Single behavioural signal in emulator/FF scope => WARNING (no red block, no FAIL)
+        if (-not $rec.ContainsKey('Emitted')) { $rec.Emitted = $true; Add-Finding $rec.Category $rec.Detail ([Math]::Min($rec.MaxPoints, 30)) $rec.Items -Level 'WARNING' }
+    }
+}
+function Flush-SignalStore {
+    if (-not $script:UseCorroborationEngine) { return }
+    foreach ($k in @($script:SignalStore.Keys)) { try { Resolve-SignalGroup $k } catch { } }
+}
+function Get-CorroboratedVerdict($Findings, [int]$Score, [bool]$HasFailedCheck) {
+    $crit = @($Findings | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+    $warnEntities = @($Findings | Where-Object { $_.Level -eq 'WARNING' }).Count
+    # Count distinct WARNING categories+details as entities (approx)
+    if ($crit -gt 0) { return @{ Status='FAIL'; Level='CRITICAL'; Bg='Red'; Fg='White'; Score=$Score } }
+    if ($Score -ge 35 -or $warnEntities -ge 2 -or $HasFailedCheck) { return @{ Status='REVIEW'; Level='WARNING'; Bg='Yellow'; Fg='Black'; Score=$Score } }
+    return @{ Status='PASS'; Level='CLEAN'; Bg='Green'; Fg='Black'; Score=$Score }
+}
+
 function Reset-SessionState {
     $script:Findings           = New-Object System.Collections.ArrayList
     $script:AlertCount         = 0
@@ -653,6 +1064,9 @@ function Reset-SessionState {
     $script:CheckErrors        = New-Object System.Collections.ArrayList
     $script:MidMatchAlerts     = New-Object System.Collections.ArrayList
     $script:ShortLivedSeen     = @{}
+    $script:SignalStore        = @{}
+    $script:SuppressedCount    = 0
+    $script:TimelineSeen       = @{}
     try { [void][AcNative]::DisableQuickEdit() } catch { }
 }
 
@@ -662,7 +1076,11 @@ function Format-Span([TimeSpan]$ts) {
     return ('{0:00}:{1:00}:{2:00}' -f [int][Math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds)
 }
 
-function Add-Timeline([string]$Level, [string]$Category, [string]$Message) {
+function Add-Timeline([string]$Level, [string]$Category, [string]$Message, [string]$DedupKey = '') {
+    if ($DedupKey) {
+        if ($script:TimelineSeen.ContainsKey($DedupKey)) { return }
+        $script:TimelineSeen[$DedupKey] = $true
+    }
     [void]$script:TimelineLog.Add([pscustomobject]@{
         Time     = (Get-Date)
         Level    = $Level
@@ -679,6 +1097,8 @@ function Hide-User([string]$Path) {
 function Get-Level([int]$Points) { if ($Points -ge 50) { 'CRITICAL' } else { 'WARNING' } }
 
 function Add-Finding([string]$Category, [string]$Detail, [int]$Points, [string[]]$Items = @(), [string]$Level = '') {
+    # v5.8: cap Items at 5, apply per-category ceiling in Resolve-SignalGroup path
+    if ($Items -and $Items.Count -gt 5) { $Items = @($Items | Select-Object -First 5) }
     if (-not $Level) { $Level = if ($Points -le 0) { 'INFO' } else { Get-Level $Points } }
     [void]$script:Findings.Add([pscustomobject]@{
         Category = $Category
@@ -1047,7 +1467,9 @@ function Get-CaptureHiddenSuspects {
             # Auto-ignore validly Microsoft-signed core Windows binaries inside C:\Windows\
             if ($sig.Valid -and ($sig.Signer -match '(?i)Microsoft') -and ($opPath -match '(?i)^[A-Z]:\\Windows\\')) { continue }
             # Distinguish WDA_MONITOR (0x01, used by DRM browsers/media) vs WDA_EXCLUDEFROMCAPTURE (0x11, Stream-Mode)
+            # v5.8: signed stream-mode (OBS/Discord/Zoom) is a privacy feature, not a cheat - INFO only
             if ($aff -eq 1 -and $sig.Valid -and ($sig.Signer -match $drmSafeSigners -or $sig.Signer -match $TrustedSignerRegex)) { continue }
+            if ($aff -eq 17 -and $sig.Valid -and ($sig.Signer -match $drmSafeSigners -or $sig.Signer -match '(?i)(OBS Project|Hugh Bailey|Discord Inc|Zoom|Microsoft|Google LLC|Spotify AB|Mozilla|Brave Software|Opera Norway|ReShade|NVIDIA)')) { continue }
             $isUnsigned = (-not $sig.Valid)
             $sigTxt = if ($sig.Valid) { "signed: $($sig.Signer)" } else { "unsigned ($($sig.Status))" }
         }
@@ -1403,18 +1825,6 @@ function Get-BlueStacksConfigHashes {
     return $map
 }
 
-function Get-ChromeFlagSuspects {
-    $hits = @()
-    try {
-        foreach ($c in @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction Stop)) {
-            $cmd = [string]$c.CommandLine
-            if ($cmd -match '(?i)(--load-extension|--remote-debugging-port)') {
-                $hits += "chrome.exe (PID $($c.ProcessId)): risky flag detected ($($Matches[1]))"
-            }
-        }
-    } catch { }
-    return $hits
-}
 
 function Get-RemoteControlSuspects {
     $hits = @()
@@ -1459,7 +1869,7 @@ function Get-ChildProcessSuspects {
             $cp = [string]$p.ExecutablePath
             if (-not $cp) { continue }
             # Ignore an allowed app spawning its own worker/renderer process with the exact same signed binary
-            if ($parent.ExecutablePath -and ($cp -ieq [string]$parent.ExecutablePath) -and (Get-DllSignature $cp).Valid) { continue }
+            if ($parent.ExecutablePath -and ($cp -ieq [string]$parent.ExecutablePath) -and (($parent.Name -ieq 'Spotify.exe') -or (Get-DllSignature $cp).Valid)) { continue }
             $base = [System.IO.Path]::GetFileNameWithoutExtension([string]$p.Name)
             if (-not (Test-AppAllowed $base $cp)) {
                 $hits += "$($parent.Name) spawned non-allowed child: $($p.Name) (PID $($p.ProcessId)) | $(Hide-User $cp)"
@@ -1510,6 +1920,7 @@ function Get-ActiveAdbSuspects {
     $out = @()
     foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)^(adb|HD-Adb)$' })) {
         $path = $null; try { $path = $p.Path } catch { }
+        if ($path -and (Get-RelevanceScope $path $p.ProcessName) -eq 'Emulator') { continue }  # v5.8: emulator's own HD-Adb binary is INFO
         $out += "Active process: $($p.ProcessName).exe (PID $($p.Id)) $(Hide-User $path)"
     }
     try {
@@ -1616,7 +2027,9 @@ function Get-ImGuiSuspects {
 }
 
 
-$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|auto[\s_-]?headshot|headshot|silent[\s_-]?aim|trigger[\s_-]?bot|no[\s_-]?recoil|inject[eo]r|extreme[\s_-]?injector|gh[\s_-]?injector|guidedhacking|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|bypass|spoofer|kdmapper|cheatengine|artmoney|xenos|reclass|squalr|ksdumper|scylla|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff|stream[\s_-]?mode)'
+# v5.8: name keywords are a prioritisation hint (NameHit) only - never a finding alone.
+# Bare 'bypass|headshot|spoofer|stream mode|macro ff' REMOVED - compounds required below.
+$CheatPanelNameRegex = '(?i)(ninjahax|ninja[\s_-]*hax|nexora|(?<!anti[\s_-]?)cheat(?!sheet)|(?<!anti[\s_-]?)hack(?!athon)|\bhax\b|aimbot|aimlock|aimkill|headshot.*(aim|mod|hack|ff|panel)|silent[\s_-]?aim|trigger[\s_-]?bot|no[\s_-]?recoil|inject[eo]r|extreme[\s_-]?injector|gh[\s_-]?injector|guidedhacking|modmenu|ffpanel|external[\s_-]*panel|cheat[\s_-]*panel|vip[\s_-]*panel|sensi[\s_-]*panel|crack[\s_-]*panel|mod[\s_-]*panel|aim[\s_-]*panel|kdmapper|cheatengine|artmoney|xenos|reclass|squalr|ksdumper|scylla|gameguardian|chams|wallhack|esp[\s_-]?hack|regedit[\s_-]?ff|ff[\s_-]?regedit|antiban|anti[\s_-]?ban|magic[\s_-]?bullet|macro[\s_-]?ff.*(mod|hack|aim)|stream[\s_-]?mode.*(cheat|hack|panel))'
 $ProxyDllNameRegex   = '(?i)^(version|d3d11|dxgi|winmm|opengl32|hid|dinput8|dbghelp|wsock32|msimg32)\.dll$'
 
 # Canonical Windows system binary paths - if any of these runs or is deleted from a DIFFERENT path, it is CRITICAL (RED)
@@ -1661,9 +2074,11 @@ $PopularAppMasqRegex = '(?i)^(chrome|msedge|discord|spotify|steam|hd-player|blue
 function Test-SystemBinaryMasquerade([string]$FullPath) {
     if (-not $FullPath) { return $false }
     try {
-        $base = [System.IO.Path]::GetFileNameWithoutExtension($FullPath).ToLowerInvariant()
+        # Sysnative is Windows's legitimate 64-bit System32 alias for 32-bit processes
+        $normPath = ($FullPath -replace '(?i)^([A-Z]:\\Windows)\\Sysnative\\', '$1\System32\')
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($normPath).ToLowerInvariant()
         if ($SystemBinaryCanonicalMap.ContainsKey($base)) {
-            return ($FullPath -notmatch $SystemBinaryCanonicalMap[$base])
+            return ($normPath -notmatch $SystemBinaryCanonicalMap[$base])
         }
     } catch { }
     return $false
@@ -1759,18 +2174,15 @@ function Get-BamDeletedHistory([int]$LookbackHrs = 48) {
                 if (-not $seen.Add($winPath)) { continue }
 
                 $ts = $runTime.ToString('yyyy-MM-dd hh:mm tt')
-                $isCheatKw = ($winPath -match $CheatPanelNameRegex)
-                $isMasq    = (Test-SystemBinaryMasquerade $winPath)
-
-                if ($isCheatKw) {
-                    $red += "[BAM $ts] Ran & DELETED confirmed cheat/panel EXE: $(Hide-User $winPath)"
-                } elseif ($isMasq) {
+                # v5.8: allowlists FIRST (keyword is only a NameHit hint via engine)
+                if ($winPath -match "(?i)$ignoreRx" -or $winPath -match $BenignFileIgnoreRegex -or $winPath -match $SafeHistoryFolderRegex) { continue }
+                if ($winPath -match '(?i)^[A-Z]:\\Windows\\(WinSxS|SoftwareDistribution|servicing|Installer|System32\\DriverStore)\\') { continue }
+                if ($winPath -match '(?i)\\AppData\\Local\\Temp\\(ns[a-z0-9]+\.tmp|is-[a-z0-9]+\.tmp|_MEI\d+|RarSFX|7zS|scoped_dir)') { continue }
+                if (Test-TierAExact $winPath) {
+                    $red += "[BAM $ts] Ran & DELETED exact known-panel EXE: $(Hide-User $winPath)"
+                } elseif (Test-SystemBinaryMasquerade $winPath) {
                     $red += "[BAM $ts] Ran & DELETED masqueraded Windows system EXE in WRONG path: $(Hide-User $winPath)"
                 } else {
-                    # Skip noisy installers/updaters/Windows core temp unless cheat/masquerade
-                    if ($winPath -match "(?i)$ignoreRx" -or $winPath -match $BenignFileIgnoreRegex -or $winPath -match $SafeHistoryFolderRegex) { continue }
-                    if ($winPath -match '(?i)^[A-Z]:\\Windows\\(WinSxS|SoftwareDistribution|servicing|Installer|System32\\DriverStore)\\') { continue }
-                    if ($winPath -match '(?i)\\AppData\\Local\\Temp\\(ns[a-z0-9]+\.tmp|is-[a-z0-9]+\.tmp|_MEI\d+|RarSFX|7zS|scoped_dir)') { continue }
                     $yellow += "[BAM $ts] Ran & DELETED EXE (last 48h): $(Hide-User $winPath)"
                 }
             }
@@ -1814,22 +2226,23 @@ function Get-RecycleBinDeletedHistory([int]$LookbackHrs = 48) {
                 if (-not $seen.Add($origPath)) { continue }
 
                 $leaf = Split-Path -Leaf $origPath
-                $isCheatKw = ($origPath -match $CheatPanelNameRegex)
+                # v5.8: allowlists FIRST; keyword only a hint. Tier-A exact = red.
+                if ($origPath -match "(?i)$ignoreRx" -or $origPath -match $BenignFileIgnoreRegex -or $origPath -match $SafeHistoryFolderRegex) { continue }
+                $isTierA   = (Test-TierAExact $origPath)
                 $isMasq    = (Test-SystemBinaryMasquerade $origPath)
                 $isProxy   = ($leaf -match $ProxyDllNameRegex) -and ($origPath -notmatch '(?i)^[A-Z]:\\Windows\\(System32|SysWOW64)\\')
                 $isExt     = ($leaf -match $interestingExt)
 
-                if (-not ($isCheatKw -or $isMasq -or $isProxy -or $isExt)) { continue }
+                if (-not ($isTierA -or $isMasq -or $isProxy -or $isExt)) { continue }
                 $ts = $delTime.ToString('yyyy-MM-dd hh:mm tt')
 
-                if ($isCheatKw) {
-                    $red += "[RecycleBin $ts] Deleted cheat/panel file: $(Hide-User $origPath)"
+                if ($isTierA) {
+                    $red += "[RecycleBin $ts] Deleted exact known-panel file: $(Hide-User $origPath)"
                 } elseif ($isMasq) {
                     $red += "[RecycleBin $ts] Deleted masqueraded Windows system EXE in WRONG path: $(Hide-User $origPath)"
                 } elseif ($isProxy) {
                     $red += "[RecycleBin $ts] Deleted proxy DLL from non-system path: $(Hide-User $origPath)"
                 } else {
-                    if ($origPath -match "(?i)$ignoreRx" -or $origPath -match $BenignFileIgnoreRegex -or $origPath -match $SafeHistoryFolderRegex) { continue }
                     # Verify companion $R file digital signature in Recycle Bin: skip validly signed legitimate binaries
                     $rFile = Join-Path $f.DirectoryName ('$R' + $f.Name.Substring(2))
                     if (Test-Path -LiteralPath $rFile) {
@@ -1883,21 +2296,21 @@ function Get-UsnDeletedHistory([int]$LookbackHrs = 48) {
                 if ($recTime -lt $cutoff) { continue }
             }
 
-            $isCheatKw = ($fname -match $CheatPanelNameRegex)
+            if ($fname -match "(?i)$ignoreRx" -or $fname -match $BenignFileIgnoreRegex) { continue }
+            $isTierA   = (Test-TierAExact $fname)
             $isProxy   = ($fname -match $ProxyDllNameRegex)
             $isExt     = ($fname -match $interestingExt)
-            if (-not ($isCheatKw -or $isProxy -or $isExt)) { continue }
+            if (-not ($isTierA -or $isProxy -or $isExt)) { continue }
             if (-not $seen.Add($fname)) { continue }
 
             $tsTxt = if ($recTime) { $recTime.ToString('yyyy-MM-dd hh:mm tt') } else { 'recent' }
             $act   = if ($reason -match '(?i)File delete') { 'Deleted' } else { 'Renamed' }
 
-            if ($isCheatKw) {
-                $red += "[USN $tsTxt] $act confirmed cheat/panel/injector file: $fname"
+            if ($isTierA) {
+                $red += "[USN $tsTxt] $act exact known-panel file: $fname"
             } elseif ($isProxy) {
                 $yellow += "[USN $tsTxt] $act proxy DLL (verify if cheat sideload): $fname"
             } else {
-                if ($fname -match "(?i)$ignoreRx" -or $fname -match $BenignFileIgnoreRegex) { continue }
                 # Pathless generic .exe/.dll deletes in USN are overwhelmingly app auto-updates;
                 # deleted user-folder EXEs are already caught with full paths by BAM/RecycleBin/PCA/ShimCache.
                 if ($fname -match '(?i)\.(sys|apk|ahk)$') {
@@ -1936,8 +2349,8 @@ function Get-PrefetchAndRecentSuspects([int]$LookbackHrs = 48) {
                 }
             }
             foreach ($pf in @($allPf | Where-Object { $_.LastWriteTime -ge $cutoff })) {
-                if ($pf.Name -match $CheatPanelNameRegex) {
-                    $red += "[Prefetch $($pf.LastWriteTime.ToString('yyyy-MM-dd hh:mm tt'))] Cheat/panel execution record: $($pf.Name)"
+                if (Test-TierAExact $pf.Name) {
+                    $red += "[Prefetch $($pf.LastWriteTime.ToString('yyyy-MM-dd hh:mm tt'))] Exact known-panel execution record: $($pf.Name)"
                 }
             }
         } catch { }
@@ -1956,11 +2369,11 @@ function Get-PrefetchAndRecentSuspects([int]$LookbackHrs = 48) {
                     if (-not $tgt) { continue }
                     $ts = $lnk.LastWriteTime.ToString('yyyy-MM-dd hh:mm tt')
                     $isDel = (-not (Test-Path -LiteralPath $tgt))
-                    $isCheatKw = ($tgt -match $CheatPanelNameRegex) -or ($lnk.Name -match $CheatPanelNameRegex)
+                    $isTierA   = (Test-TierAExact $tgt) -or (Test-TierAExact $lnk.Name)
                     $isMasq    = (Test-SystemBinaryMasquerade $tgt)
-                    if ($isCheatKw) {
+                    if ($isTierA) {
                         $tag = if ($isDel) { 'DELETED' } else { 'OPENED' }
-                        $red += "[Recent $ts] $tag cheat/panel file: $(Hide-User $tgt)"
+                        $red += "[Recent $ts] $tag exact known-panel file: $(Hide-User $tgt)"
                     } elseif ($isMasq) {
                         $red += "[Recent $ts] Masqueraded Windows system EXE in WRONG path: $(Hide-User $tgt)"
                     } elseif ($isDel -and ($tgt -match '(?i)\.(exe|dll|sys|apk|ahk|bat|ps1)$') -and ($tgt -notmatch "(?i)$ignoreRx") -and ($tgt -notmatch $BenignFileIgnoreRegex) -and ($tgt -notmatch $SafeHistoryFolderRegex)) {
@@ -2026,16 +2439,16 @@ function Get-SuspiciousPanelProcs {
                         Name   = $p.ProcessName
                         ProcId = $p.Id
                         Path   = $pPath
-                        Level  = 'CRITICAL'
-                        Points = 70
+                        Level  = 'WARNING'
+                        Points = 40
                         Detail = "Possible renamed cheat masquerading as '$($p.ProcessName).exe' (unsigned in suspicious path, PID $($p.Id)) [$(Hide-User $pPath)]"
                     }
                     continue
                 }
             }
         }
-        # 1. Explicit cheat/panel keyword match (name, title, or FileVersionInfo - catches renamed panels)
-        if ($meta -match $CheatPanelNameRegex -and $p.ProcessName -notmatch '(?i)^(chrome|msedge|firefox|opera|brave|powershell|pwsh|WindowsTerminal|conhost|UN_AntiCheat|notepad|explorer|Discord|Code|obs64|Telegram|WhatsApp|WinRAR|7zFM|Spotify|steamwebhelper)$') {
+        # 1. Exact known-panel match only (v5.8: keyword alone is just a NameHit hint, not a finding)
+        if ((Test-TierAExact $pPath $p.ProcessName) -and $p.ProcessName -notmatch '(?i)^(chrome|msedge|firefox|opera|brave|powershell|pwsh|WindowsTerminal|conhost|UN_AntiCheat|notepad|explorer|Discord|Code|obs64|Telegram|WhatsApp|WinRAR|7zFM|Spotify|steamwebhelper)$') {
             $out += [pscustomobject]@{
                 Key    = "panelkw:$($p.ProcessName):$($p.Id):$start"
                 Name   = $p.ProcessName
@@ -2066,12 +2479,15 @@ function Get-SuspiciousPanelProcs {
             }
             $sig = Get-DllSignature $pPath
             if (-not $sig.Valid -and $sig.Status -ne 'UnknownError') {
+                # Ignore SpotX / Spicetify patched Spotify and known benign desktop utilities (TaskbarX, Mem Reduct)
+                if ($p.ProcessName -ieq 'Spotify' -and $pPath -match '(?i)\\AppData\\Roaming\\Spotify\\Spotify\.exe$') { continue }
+                if ($p.ProcessName -match '(?i)^(TaskbarX|memreduct|TranslucentTB|Lightshot|ShareX|Everything|PowerToys.*)$') { continue }
                 $isTampered = ($sig.Status -eq 'HashMismatch')
                 $isInstalledSafeDir = ($pPath -match '(?i)^[A-Z]:\\(Program Files( \(x86\))?|Riot Games|Steam|SteamLibrary|Epic Games|Windows)\\')
                 if ($isTampered -or (-not $isInstalledSafeDir)) {
-                    $lvl = if ($isTampered) { 'CRITICAL' } else { 'WARNING' }
-                    $pts = if ($isTampered) { 60 } else { 30 }
-                    $why = if ($isTampered) { 'Modified/tampered binary (HashMismatch)' } else { 'Unsigned process running (user/non-standard path)' }
+                    $lvl = 'WARNING'
+                    $pts = 25
+                    $why = if ($isTampered) { 'Modified/patched non-system binary (HashMismatch - verify if normal app)' } else { 'Unsigned process running (user/non-standard path)' }
                     $out += [pscustomobject]@{
                         Key    = "unsignedany:$($p.ProcessName):$($p.Id):$start"
                         Name   = $p.ProcessName
@@ -2477,16 +2893,21 @@ function Get-DllZone([string]$Path, [string]$EmuDir) {
 
 function Get-DllSuspects {
     $out = @()
-    $anyRunning = $false; $anyFail = $false
+    $anyRunning = $false; $anyOk = $false; $anyFail = $false
     foreach ($emu in (Get-RunningEmulators)) {
         $anyRunning = $true
-        $mods = $null
-        try { $mods = @($emu.Modules) } catch { $anyFail = $true; continue }
-        if (-not $mods -or $mods.Count -eq 0) { $anyFail = $true; continue }
+        $modPaths = @()
+        try { $modPaths = @([AcNative]::GetProcessModulePaths([int]$emu.Id)) } catch { $modPaths = @() }
+        if (-not $modPaths -or $modPaths.Count -eq 0) {
+            try { $modPaths = @($emu.Modules | ForEach-Object { $_.FileName } | Where-Object { $_ }) } catch { $modPaths = @() }
+        }
+        if (-not $modPaths -or $modPaths.Count -eq 0) { $anyFail = $true; continue }
+        $anyOk = $true
         $exePath = $null; try { $exePath = $emu.MainModule.FileName } catch { }
+        if (-not $exePath -and $modPaths.Count -gt 0) { $exePath = $modPaths[0] }
         $emuDir = Get-EmulatorDir $exePath
-        foreach ($m in $mods) {
-            $path = $null; try { $path = $m.FileName } catch { continue }
+        foreach ($rawModPath in $modPaths) {
+            $path = [string]$rawModPath
             if (-not $path) { continue }
             if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
             if ($exePath -and ($path -ieq $exePath)) { continue }
@@ -2542,47 +2963,10 @@ function Get-DllSuspects {
             }
         }
     }
-    $script:DllEnumState = if (-not $anyRunning) { 'NONE' } elseif ($anyFail) { 'FAILED' } else { 'OK' }
+    $script:DllEnumState = if (-not $anyRunning) { 'NONE' } elseif ($anyOk) { 'OK' } elseif ($anyFail) { 'FAILED' } else { 'OK' }
     return $out
 }
 
-function Get-DeletedExes {
-    $result = @()
-    try {
-        $devMap = @{}
-        foreach ($d in (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Name.Length -eq 1 })) {
-            $dev = [AcNative]::DosDevice("$($d.Name):")
-            if ($dev) { $devMap[$dev] = "$($d.Name):" }
-        }
-        $bamRoots = @(
-            'HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings',
-            'HKLM:\SYSTEM\CurrentControlSet\Services\bam\UserSettings'
-        )
-        $cutoff = (Get-Date).AddHours(-$BamLookbackHrs)
-        foreach ($root in $bamRoots) {
-            if (-not (Test-Path $root)) { continue }
-            foreach ($sidKey in (Get-ChildItem $root -ErrorAction SilentlyContinue)) {
-                foreach ($name in $sidKey.GetValueNames()) {
-                    if ($name -notmatch '^\\Device\\' -or $name -notmatch '\.exe$') { continue }
-                    $bytes = $sidKey.GetValue($name)
-                    if ($bytes -isnot [byte[]] -or $bytes.Length -lt 8) { continue }
-                    $ran = [DateTime]::FromFileTimeUtc([BitConverter]::ToInt64($bytes, 0)).ToLocalTime()
-                    if ($ran -lt $cutoff) { continue }
-                    $path = $name
-                    foreach ($k in $devMap.Keys) {
-                        if ($name.StartsWith($k + '\')) { $path = $devMap[$k] + $name.Substring($k.Length); break }
-                    }
-                    if ($path -notmatch '(?i)\\(Temp|Downloads|AppData)\\') { continue }
-                    if ($path -match $BamIgnoreRegex) { continue }
-                    if (-not (Test-Path -LiteralPath $path)) {
-                        $result += [pscustomobject]@{ Path = $path; Ran = $ran }
-                    }
-                }
-            }
-        }
-    } catch { }
-    return $result
-}
 
 # --- Windows Defender helpers ---
 
@@ -2675,10 +3059,10 @@ function Get-DnsCacheSuspects {
 }
 
 function Get-RecentServiceInstalls {
-    $hits = @()
+    $crit = @(); $warn = @()
     $since = (Get-Date).AddHours(-48)
     $userPathRx = '(?i)(\\Temp\\|\\AppData\\|\\Downloads\\|\\Desktop\\|\\Public\\)'
-    $badSvcRx   = '(?i)(kdmapper|iqvw64e|eneio64|rtcore64|dbutil|gdrv|asrdrv|procexp152|windivert|interception|cheat|bypass|inject)'
+    $badSvcRx   = '(?i)(kdmapper|iqvw64e|capcom|eneio64|dbutil|gdrv|asrdrv|procexp152|cheat|inject)'
     try {
         $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = $since } -ErrorAction Stop)
         foreach ($e in $evts) {
@@ -2686,18 +3070,22 @@ function Get-RecentServiceInstalls {
             try { $sName = [string]$e.Properties[0].Value } catch { }
             try { $sPath = [string]$e.Properties[1].Value } catch { }
             $combined = "$sName | $sPath"
-            if ($sPath -match $userPathRx -or $combined -match $badSvcRx) {
+            $isBadSvc = ($combined -match $badSvcRx)
+            if ($isBadSvc -or ($sPath -match $userPathRx)) {
                 $cleanExe = ($sPath -replace '^"|".*$', '').Trim()
-                if ($cleanExe -and ($combined -notmatch $badSvcRx) -and (Test-Path -LiteralPath $cleanExe)) {
+                # Allow legitimate MSI Afterburner RTCore64.sys installed in its own Program Files directory
+                if ($cleanExe -match '(?i)^[A-Z]:\\Program Files( \(x86\))?\\MSI Afterburner\\RTCore64\.sys$') { continue }
+                if ($cleanExe -and (-not $isBadSvc) -and (Test-Path -LiteralPath $cleanExe)) {
                     $svSig = Get-DllSignature $cleanExe
                     if ($svSig.Valid -and ($svSig.Signer -match $TrustedSignerRegex)) { continue }
                 }
                 $ts = $e.TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
-                $hits += "[$ts] Service/Driver installed: '$sName' -> $(Hide-User $sPath)"
+                $entry = "[$ts] Service/Driver installed: '$sName' -> $(Hide-User $sPath)"
+                if ($isBadSvc) { $crit += $entry } else { $warn += $entry }
             }
         }
     } catch { }
-    return @($hits | Select-Object -Unique)
+    return [pscustomobject]@{ Critical = @($crit | Select-Object -Unique); Warning = @($warn | Select-Object -Unique) }
 }
 
 function Get-EmulatorKeymapScripts {
@@ -2711,11 +3099,13 @@ function Get-EmulatorKeymapScripts {
             try {
                 $raw = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction Stop
                 if (-not $raw) { continue }
-                $scriptCnt = ([regex]::Matches($raw, '"Type"\s*:\s*"(Script|RepeatedTap)"')).Count
-                $hasLoop   = ($raw -match '(?i)(RepeatUntilKeyUp|\bloop\b|wait\s+\d+)')
-                if ($scriptCnt -gt 0) {
-                    $label = "$(Hide-User $cfg.FullName) (Script/RepeatedTap controls: $scriptCnt)"
-                    if ($scriptCnt -ge 2 -or $hasLoop) { $adv += $label } else { $basic += $label }
+                $customScriptCnt = ([regex]::Matches($raw, '"Type"\s*:\s*"Script"')).Count
+                $repTapCnt       = ([regex]::Matches($raw, '"Type"\s*:\s*"RepeatedTap"')).Count
+                $hasMacroCmd     = ($raw -match '(?i)"Commands"\s*:\s*\[[^\]]*(wait\s+\d+|\bloop\b|RepeatUntilKeyUp)')
+                if ($customScriptCnt -gt 0 -and $hasMacroCmd) {
+                    $adv += "$(Hide-User $cfg.FullName) (Custom macro Script controls: $customScriptCnt, RepeatedTap: $repTapCnt)"
+                } elseif ($customScriptCnt -gt 0 -or $repTapCnt -gt 20) {
+                    $basic += "$(Hide-User $cfg.FullName) (Script: $customScriptCnt, RepeatedTap: $repTapCnt - verify in Controls Editor)"
                 }
             } catch { }
         }
@@ -2745,6 +3135,7 @@ function Get-ExtraMacroSuspects($Procs) {
     foreach ($p in @($Procs)) {
         if ($p.ProcessName -match $macroProcRx) {
             $pp = ''; try { $pp = Hide-User $p.Path } catch { }
+            try { $sgp = if ($p.Path) { Get-DllSignature $p.Path } else { $null }; if ($sgp -and $sgp.Valid -and $p.ProcessName -match '(?i)^(XMouseButtonControl|Bloody|Bloody7|OscarEditor|reWASD|reWASDService)$') { continue } } catch { }
             $hits += "Macro tool running: $($p.ProcessName).exe (PID $($p.Id)) $pp"
         }
     }
@@ -2809,8 +3200,8 @@ function Get-PcaLaunchSuspects {
             if ($dt -lt $cutoff) { continue }
             $fn = [System.IO.Path]::GetFileName($exePath)
             $ts = $dt.ToString('yyyy-MM-dd hh:mm tt')
-            if ($fn -match $CheatPanelNameRegex) {
-                $crit += "[PCA $ts] Cheat/Panel EXE executed: $(Hide-User $exePath)"
+            if (Test-TierAExact $exePath) {
+                $crit += "[PCA $ts] Exact known-panel EXE executed: $(Hide-User $exePath)"
             } elseif (Test-SystemBinaryMasquerade $exePath) {
                 $crit += "[PCA $ts] Masqueraded system binary executed: $(Hide-User $exePath)"
             } elseif (-not (Test-Path -LiteralPath $exePath) -and $exePath -match '(?i)\\(Downloads|Desktop|Temp)\\' -and ($exePath -notmatch $BenignFileIgnoreRegex)) {
@@ -2939,8 +3330,8 @@ function Get-ShimCacheSuspects {
                     $fn = ''; try { $fn = [System.IO.Path]::GetFileName($cleanPath) } catch { }
                     $isRecent = ($dt -and $dt -ge $cutoff)
                     $ts = if ($dt) { $dt.ToString('yyyy-MM-dd hh:mm tt') } else { 'unknown' }
-                    if ($fn -and $fn -match $CheatPanelNameRegex) {
-                        $crit += "[ShimCache $ts] Cheat/Panel EXE in AppCompatCache: $(Hide-User $cleanPath)"
+                    if ($fn -and (Test-TierAExact $cleanPath)) {
+                        $crit += "[ShimCache $ts] Exact known-panel EXE in AppCompatCache: $(Hide-User $cleanPath)"
                     } elseif ($cleanPath -and (Test-SystemBinaryMasquerade $cleanPath)) {
                         $crit += "[ShimCache $ts] Masqueraded system binary in AppCompatCache: $(Hide-User $cleanPath)"
                     } elseif ($isRecent -and $cleanPath -match '(?i)^[A-Z]:\\.*\\(Downloads|Desktop|Temp)\\.+\.exe$' -and -not (Test-Path -LiteralPath $cleanPath) -and ($cleanPath -notmatch $BenignFileIgnoreRegex)) {
@@ -3023,10 +3414,10 @@ Write-Host ("  " + [char]0x2022 + " Checking 48h deleted execution history (BAM)
 try {
     $bamRes = Get-BamDeletedHistory $BamLookbackHrs
     if ($bamRes.Red.Count -gt 0) {
-        Add-Finding 'BAM' "Confirmed cheat/masqueraded EXE ran & deleted (last ${BamLookbackHrs}h): $($bamRes.Red.Count)" 75 $bamRes.Red -Level 'CRITICAL'
+        foreach ($it in $bamRes.Red) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'BAM' $it 75 @($it) 'BAM' }
     }
     if ($bamRes.Yellow.Count -gt 0) {
-        Add-Finding 'BAM' "Recently ran & deleted EXE(s) (last ${BamLookbackHrs}h - moderator review): $($bamRes.Yellow.Count)" 20 $bamRes.Yellow -Level 'WARNING'
+        foreach ($it in $bamRes.Yellow) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'BAM' $it 20 @($it) 'BAM' }
     }
     Set-CheckStatus 'BAM' 'Ran'
 } catch { Set-CheckStatus 'BAM' 'Failed' }
@@ -3035,10 +3426,10 @@ Write-Host ("  " + [char]0x2022 + " Checking Recycle Bin deleted files (last ${B
 try {
     $rbRes = Get-RecycleBinDeletedHistory $BamLookbackHrs
     if ($rbRes.Red.Count -gt 0) {
-        Add-Finding 'RecycleBin' "Confirmed cheat/masqueraded/proxy file in Recycle Bin (last ${BamLookbackHrs}h): $($rbRes.Red.Count)" 75 $rbRes.Red -Level 'CRITICAL'
+        foreach ($it in $rbRes.Red) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'RecycleBin' $it 75 @($it) 'RecycleBin' }
     }
     if ($rbRes.Yellow.Count -gt 0) {
-        Add-Finding 'RecycleBin' "Recently deleted executable/DLL/archive in Recycle Bin (last ${BamLookbackHrs}h): $($rbRes.Yellow.Count)" 15 $rbRes.Yellow -Level 'WARNING'
+        foreach ($it in $rbRes.Yellow) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'RecycleBin' $it 15 @($it) 'RecycleBin' }
     }
     Set-CheckStatus 'RecycleBin' 'Ran'
 } catch { Set-CheckStatus 'RecycleBin' 'Failed' }
@@ -3050,10 +3441,10 @@ try {
         Add-Finding 'USN' $usnRes.Wiped 35 -Level 'WARNING'
     }
     if ($usnRes.Red.Count -gt 0) {
-        Add-Finding 'USN' "Confirmed cheat/panel/injector deleted/renamed in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Red.Count)" 75 $usnRes.Red -Level 'CRITICAL'
+        Add-Finding 'USN' "Confirmed exact known-panel deleted/renamed in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Red.Count)" 75 $usnRes.Red -Level 'CRITICAL'
     }
     if ($usnRes.Yellow.Count -gt 0) {
-        Add-Finding 'USN' "Recently deleted/renamed EXE/DLL/APK in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Yellow.Count)" 15 $usnRes.Yellow -Level 'WARNING'
+        Add-Finding 'USN' "Recently deleted/renamed driver/script/APK in USN Journal (last ${BamLookbackHrs}h): $($usnRes.Yellow.Count)" 15 @($usnRes.Yellow | Select-Object -First 5) -Level 'WARNING'
     }
     Set-CheckStatus 'USN' 'Ran'
 } catch { Set-CheckStatus 'USN' 'Failed' }
@@ -3062,10 +3453,10 @@ Write-Host ("  " + [char]0x2022 + " Checking Prefetch & Recent shortcut history 
 try {
     $pfRes = Get-PrefetchAndRecentSuspects $BamLookbackHrs
     if ($pfRes.Red.Count -gt 0) {
-        Add-Finding 'Prefetch' "Confirmed cheat/masqueraded history in Prefetch/Recent (last ${BamLookbackHrs}h): $($pfRes.Red.Count)" 75 $pfRes.Red -Level 'CRITICAL'
+        foreach ($it in $pfRes.Red) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'Prefetch' $it 75 @($it) 'Prefetch' }
     }
     if ($pfRes.Yellow.Count -gt 0) {
-        Add-Finding 'Prefetch' "Prefetch wipe or recently deleted shortcut(s) (last ${BamLookbackHrs}h): $($pfRes.Yellow.Count)" 15 $pfRes.Yellow -Level 'WARNING'
+        Add-Finding 'Prefetch' "Prefetch wipe or recently deleted shortcut(s) (last ${BamLookbackHrs}h): $($pfRes.Yellow.Count)" 15 @($pfRes.Yellow | Select-Object -First 5) -Level 'WARNING'
     }
     Set-CheckStatus 'Prefetch' 'Ran'
 } catch { Set-CheckStatus 'Prefetch' 'Failed' }
@@ -3073,10 +3464,7 @@ try {
 Write-Host ("  " + [char]0x2022 + " Checking emulator & user folders for unsigned proxy DLLs...") -ForegroundColor Gray
 try {
     $proxyDlls = @(Get-WrongPathProxyDlls)
-    if ($proxyDlls.Count -gt 0) {
-        $pItems = @($proxyDlls | ForEach-Object { $_.Detail })
-        Add-Finding 'ProxyDll' "Unsigned proxy DLL(s) placed in wrong/emulator path: $($proxyDlls.Count)" 75 $pItems -Level 'CRITICAL'
-    }
+    foreach ($pd in $proxyDlls) { $rel2 = Get-RelevanceScope $pd.Path; $pts2 = if ($rel2 -in @('Emulator','FF')) { 75 } else { 25 }; Add-SignalFinding 'File' $pd.Path 'ProxyDll' 'ProxyDll' $pd.Detail $pts2 @($pd.Detail) 'ProxyDll' $rel2 }
     Set-CheckStatus 'ProxyDll' 'Ran'
 } catch { Set-CheckStatus 'ProxyDll' 'Failed' }
 
@@ -3100,19 +3488,22 @@ try {
 $preDrivers = @()
 try {
     $preDrivers = @(Get-KernelDriverSuspects)
-    $drvFail = @($preDrivers | Where-Object { $_.Level -eq 'CRITICAL' })
-    $drvInfo = @($preDrivers | Where-Object { $_.Level -eq 'INFO' })
-    $drvWarn = @($preDrivers | Where-Object { $_.Level -eq 'WARNING' })
+    $drvFail = @($preDrivers | Where-Object { $_.Level -eq 'CRITICAL' -and -not (Test-OwnerKnown $_.Path) })
+    $drvInfo = @($preDrivers | Where-Object { $_.Level -eq 'INFO' -or (Test-OwnerKnown $_.Path) })
+    $drvWarn = @($preDrivers | Where-Object { $_.Level -eq 'WARNING' -and -not (Test-OwnerKnown $_.Path) })
     if ($drvFail.Count -gt 0) {
         $drvItems = @($drvFail | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
-        Add-Finding 'KernelDriver' "Suspicious / unsigned kernel driver(s) active: $($drvFail.Count)" $W.KernelDriver $drvItems -Level 'CRITICAL'
+        Add-SignalFinding 'Driver' ($drvFail[0].Path) 'DriverLoaded' 'KernelDriver' "Suspicious / unsigned kernel driver(s) active: $($drvFail.Count)" $W.KernelDriver $drvItems 'KernelDriver' 'System'
+        Add-SignalFinding 'Driver' ($drvFail[0].Path) 'Unsigned' 'KernelDriver' "Suspicious / unsigned kernel driver(s) active: $($drvFail.Count)" $W.KernelDriver $drvItems 'KernelDriver' 'System'
     }
     if ($drvWarn.Count -gt 0) {
         $drvWItems = @($drvWarn | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path)" })
         Add-Finding 'KernelDriver' "Signed vulnerable BYOVD driver(s) without owning app: $($drvWarn.Count)" 25 $drvWItems -Level 'WARNING'
     }
     foreach ($d in $drvInfo) {
-        Add-Finding 'KernelDriver' "$($d.Reason) | $(Hide-User $d.Path)" 0 -Level 'INFO'
+        $own2 = Test-OwnerKnown $d.Path
+        $note2 = if ($own2) { " (owner-known: $own2 - INFO)" } else { '' }
+        Add-Finding 'KernelDriver' "$($d.Reason)$note2 | $(Hide-User $d.Path)" 0 -Level 'INFO'
     }
     try {
         $vdb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name 'VulnerableDriverBlocklistEnable' -ErrorAction Stop).VulnerableDriverBlocklistEnable
@@ -3164,6 +3555,7 @@ $bsDirs = @(Get-BlueStacksDataDirs)
 foreach ($dir in $bsDirs) {
     $conf = Join-Path $dir 'bluestacks.conf'
     if (Test-Path -LiteralPath $conf) {
+        $rk = @(); $ak = @()
         foreach ($line in (Get-Content -LiteralPath $conf -ErrorAction SilentlyContinue)) {
             if ($line -match '^(?<k>bst\.[^=]*(?:root|adb)[^=]*)="1"') {
                 $key = $Matches['k']
@@ -3171,12 +3563,14 @@ foreach ($dir in $bsDirs) {
                 else                    { Add-Finding 'EmulatorConfig' "BlueStacks ADB enabled: $key" $W.EmuAdb }
             }
         }
+        if ($rk.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @($rk | Select-Object -First 5) 'EmulatorConfig' 'Emulator'; Add-SignalFinding 'File' $conf 'EmuPath' 'EmulatorConfig' "BlueStacks ROOT ENABLED ($($rk.Count) key(s)): $(Hide-User $conf)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator' }
+        if ($ak.Count -gt 0) { Add-SignalFinding 'File' $conf 'ConfigTamper' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @($ak | Select-Object -First 5) 'EmulatorConfig' 'Emulator'; Add-SignalFinding 'File' $conf 'EmuPath' 'EmulatorConfig' "BlueStacks ADB enabled ($($ak.Count) key(s)): $(Hide-User $conf)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator' }
     }
     $us = Join-Path $dir 'UserScripts'
     if (Test-Path -LiteralPath $us) {
         $macros = @(Get-ChildItem -LiteralPath $us -Filter *.json -File -ErrorAction SilentlyContinue)
         if ($macros.Count -gt 0) {
-            Add-Finding 'Macro' "BlueStacks macro scripts present: $($macros.Count)" $W.MacroJson @($macros | Select-Object -First 5 -ExpandProperty Name)
+            Add-Finding 'Macro' "BlueStacks macro scripts present (built-in feature - INFO unless aim-bound): $($macros.Count)" 0 @($macros | Select-Object -First 5 -ExpandProperty Name) -Level 'INFO'
         }
     }
 }
@@ -3189,10 +3583,12 @@ foreach ($ldRoot in $ldRoots) {
     foreach ($cfg in $ldConfigs) {
         $rawJson = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
         if ($rawJson -match '"basicSettings\.rootMode"\s*:\s*true') {
-            Add-Finding 'EmulatorConfig' "LDPlayer ROOT ENABLED in $($cfg.Name)" $W.EmuRoot
+            Add-SignalFinding 'File' $cfg.FullName 'ConfigTamper' 'EmulatorConfig' "LDPlayer ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
+            Add-SignalFinding 'File' $cfg.FullName 'EmuPath' 'EmulatorConfig' "LDPlayer ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
         }
         if ($rawJson -match '"basicSettings\.adbDebug"\s*:\s*1') {
-            Add-Finding 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb
+            Add-SignalFinding 'File' $cfg.FullName 'ConfigTamper' 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator'
+            Add-SignalFinding 'File' $cfg.FullName 'EmuPath' 'EmulatorConfig' "LDPlayer ADB Debugging enabled in $($cfg.Name)" $W.EmuAdb @() 'EmulatorConfig' 'Emulator'
         }
     }
 }
@@ -3206,7 +3602,8 @@ foreach ($mRoot in $memuRoots) {
     foreach ($cfg in $memuConfigs) {
         $rawXml = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction SilentlyContinue
         if ($rawXml -match 'name="is_root"\s+value="1"' -or $rawXml -match 'name="root_mode"\s+value="1"') {
-            Add-Finding 'EmulatorConfig' "MEmu ROOT ENABLED in $($cfg.Name)" $W.EmuRoot
+            Add-SignalFinding 'File' $cfg.FullName 'ConfigTamper' 'EmulatorConfig' "MEmu ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
+            Add-SignalFinding 'File' $cfg.FullName 'EmuPath' 'EmulatorConfig' "MEmu ROOT ENABLED in $($cfg.Name)" $W.EmuRoot @() 'EmulatorConfig' 'Emulator'
         }
     }
 }
@@ -3230,7 +3627,7 @@ try {
 $preHandles = @()
 try {
     $preHandles = @(Get-HandleSuspects)
-    foreach ($s in $preHandles) { Add-Finding 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle }
+    $hn = 0; foreach ($s in $preHandles) { $hid = if ($s.Path) { $s.Path } else { $s.Name }; if ($hn -lt 3) { Add-SignalFinding 'Process' $hid 'Handle' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; Add-SignalFinding 'Process' $hid 'Unsigned' 'MemoryHandle' "$($s.Detail)  [$(Hide-User $s.Path)]" $W.VmHandle @() 'MemoryHandle' 'Emulator' $s.Name; $hn++ } else { Add-Finding 'MemoryHandle' "Additional handle owner (INFO, not scored): $($s.Name)" 0 -Level 'INFO' } }
     Set-CheckStatus 'MemoryHandle' 'Ran'
 } catch { Set-CheckStatus 'MemoryHandle' 'Failed' }
 
@@ -3239,7 +3636,8 @@ try {
     $preDll = @(Get-DllSuspects)
     if ($preDll.Count -gt 0) {
         $dllItems = @($preDll | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path) | SHA-256 $($_.Hash)" })
-        Add-Finding 'DllInjection' "Suspicious module(s) loaded inside Emulator: $($preDll.Count)" $W.InjectedDll $dllItems -Level 'CRITICAL'
+        # v5.8: Inject alone = WARNING; Inject + ProxyDll (proxy-named DLL in emulator dir) = CRITICAL.
+        $n = 0; foreach ($d in $preDll) { if ($n -lt 3) { $dPath = [string]$d.Path; $dRel = Get-RelevanceScope $dPath; $isProxy = ([System.IO.Path]::GetFileName($dPath) -match $GraphicsProxyRegex) -or ($d.Reason -match 'Graphics proxy'); if ($isProxy) { Add-SignalFinding 'File' $dPath 'Inject' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" $W.InjectedDll @($d.Reason) 'DllInjection' 'Emulator'; Add-SignalFinding 'File' $dPath 'ProxyDll' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" $W.InjectedDll @($d.Reason) 'DllInjection' 'Emulator' } else { Add-SignalFinding 'File' $dPath 'Inject' 'DllInjection' "$($d.Reason) | $(Hide-User $d.Path)" 25 @($d.Reason) 'DllInjection' $dRel } ; $n++ } }
         Set-CheckStatus 'DllInjection' 'Ran'
     } elseif ($script:DllEnumState -eq 'FAILED') {
         Add-Finding 'DllInjection' 'Emulator module list unreadable (still starting) - watchdog will retry (0 points)' 0 -Level 'INFO'
@@ -3260,14 +3658,14 @@ $ahk = @($procs | Where-Object {
     }
     return $false
 })
-if ($ahk.Count -gt 0) { Add-Finding 'Macro' "AutoHotkey running ($($ahk.Count) instance(s))" $W.AutoHotkey }
+if ($ahk.Count -gt 0) { foreach ($p in $ahk) { $pp = $null; try { $pp = $p.Path } catch { }; $sg = $null; if ($pp) { try { $sg = Get-DllSignature $pp } catch { } }; if ($sg -and $sg.Valid) { Add-Finding 'Macro' "AutoHotkey (signed) running - INFO" 0 -Level 'INFO' } else { $hid3 = if ($pp) { $pp } else { $p.ProcessName }; Add-SignalFinding 'Process' $hid3 'Unsigned' 'Macro' "AutoHotkey running (unsigned): $($p.ProcessName)" $W.AutoHotkey @() 'Macro' (Get-RelevanceScope $pp $p.ProcessName) $p.ProcessName } } }
 $extraMacros = @(Get-ExtraMacroSuspects $procs)
 if ($extraMacros.Count -gt 0) {
-    Add-Finding 'Macro' "Macro / peripheral script tool(s) detected: $($extraMacros.Count)" 40 $extraMacros -Level 'WARNING'
+    Add-Finding 'Macro' "Macro / peripheral script tool(s) detected: $($extraMacros.Count) (verify if gaming-mouse remap)" 15 @($extraMacros | Select-Object -First 5) -Level 'WARNING'
 }
 $pLasso = @($procs | Where-Object { $_.ProcessName -match '(?i)^(ProcessLasso|ProcessGovernor)$' })
 if ($pLasso.Count -gt 0) {
-    Add-Finding 'SelfIntegrity' "Process Lasso running (can throttle/suspend scanner): $($pLasso.Count) process(es)" 35 @($pLasso | ForEach-Object { "$($_.ProcessName).exe (PID $($_.Id))" }) -Level 'WARNING'
+    Add-Finding 'SelfIntegrity' "Process Lasso running (legit optimizer - INFO only): $($pLasso.Count) process(es)" 0 @($pLasso | ForEach-Object { "$($_.ProcessName).exe (PID $($_.Id))" }) -Level 'INFO'
 }
 Set-CheckStatus 'Macro' 'Ran'
 Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or $ldRoots.Count -gt 0 -or $memuRoots.Count -gt 0) { 'Ran' } else { 'Skipped' })
@@ -3275,14 +3673,14 @@ Set-CheckStatus 'EmulatorConfig' $(if ($script:PreBsHashes.Count -gt 0 -or $ldRo
 $preOverlays = @()
 try {
     $preOverlays = @(Get-OverlaySuspects)
-    foreach ($s in $preOverlays) { Add-Finding 'Overlay' $s.Detail $W.OverlayUnsigned }
+    foreach ($s in $preOverlays) { $hid4 = if ($s.Path) { $s.Path } else { $s.Name }; Add-SignalFinding 'Process' $hid4 'OverlayHide' 'Overlay' $s.Detail $W.OverlayUnsigned @() 'Overlay' (Get-RelevanceScope $s.Path $s.Name) $s.Name; Add-SignalFinding 'Process' $hid4 'Unsigned' 'Overlay' $s.Detail $W.OverlayUnsigned @() 'Overlay' (Get-RelevanceScope $s.Path $s.Name) $s.Name }
     Set-CheckStatus 'Overlay' 'Ran'
 } catch { Set-CheckStatus 'Overlay' 'Failed' }
 
 $preCapHide = @()
 try {
     $preCapHide = @(Get-CaptureHiddenSuspects)
-    foreach ($s in $preCapHide) { $cPts = if ($s.Unsigned) { 60 } else { 25 }; $cLvl = if ($s.Unsigned) { 'CRITICAL' } else { 'WARNING' }; Add-Finding 'CaptureHidden' $s.Detail $cPts -Level $cLvl }
+    foreach ($s in $preCapHide) { if (-not $s.Unsigned) { Add-Finding 'CaptureHidden' $s.Detail 15 -Level 'WARNING' } else { $hid5 = if ($s.Path) { $s.Path } else { $s.Name }; Add-SignalFinding 'Process' $hid5 'OverlayHide' 'CaptureHidden' $s.Detail 60 @() 'CaptureHidden' (Get-RelevanceScope $s.Path $s.Name) $s.Name } }
     Set-CheckStatus 'CaptureHidden' 'Ran'
 } catch { Set-CheckStatus 'CaptureHidden' 'Failed' }
 
@@ -3310,7 +3708,7 @@ try {
 try {
     $appDlls = @(Get-AllowedAppDllSuspects)
     if ($appDlls.Count -gt 0) {
-        Add-Finding 'AllowedAppDll' "Unsigned DLL(s) loaded in Discord/Chrome/Spotify: $($appDlls.Count)" 60 $appDlls -Level 'CRITICAL'
+        Add-Finding 'AllowedAppDll' "Unsigned DLL(s) loaded in Discord/Chrome/Spotify (verify if plugin/theme): $($appDlls.Count)" 25 $appDlls -Level 'WARNING'
     }
     Set-CheckStatus 'AllowedAppDll' 'Ran'
 } catch { Set-CheckStatus 'AllowedAppDll' 'Failed' }
@@ -3351,9 +3749,8 @@ $preImGui = @()
 try {
     $preImGui = @(Get-ImGuiSuspects)
     foreach ($s in $preImGui) {
-        $pts = if ($s.Unsigned) { 60 } else { 25 }
-        $lvl = if ($s.Unsigned) { 'CRITICAL' } else { 'WARNING' }
-        Add-Finding 'ImGui' $s.Detail $pts -Level $lvl
+        if (-not $s.Unsigned) { Add-Finding 'ImGui' $s.Detail 15 -Level 'WARNING' }
+        else { $hid6 = if ($s.Path) { $s.Path } else { $s.Name }; Add-SignalFinding 'Process' $hid6 'OverlayHide' 'ImGui' $s.Detail 60 @() 'ImGui' (Get-RelevanceScope $s.Path $s.Name) $s.Name }
     }
     Set-CheckStatus 'ImGui' 'Ran'
 } catch { Set-CheckStatus 'ImGui' 'Failed' }
@@ -3370,7 +3767,7 @@ try {
 $preSelfInt = @()
 try {
     $preSelfInt = @(Get-SelfIntegritySuspects)
-    foreach ($s in $preSelfInt) { Add-Finding 'SelfIntegrity' $s.Detail 75 -Level 'CRITICAL' }
+    $sn = 0; foreach ($s in $preSelfInt) { if ($sn -lt 1) { Add-Finding 'SelfIntegrity' $s.Detail 75 -Level 'CRITICAL' } else { Add-Finding 'SelfIntegrity' "Additional self-integrity note (INFO, not scored): $($s.Detail)" 0 -Level 'INFO' }; $sn++ }
     Set-CheckStatus 'SelfIntegrity' 'Ran'
 } catch { Set-CheckStatus 'SelfIntegrity' 'Failed' }
 
@@ -3379,7 +3776,16 @@ try {
     $prePanels = @(Get-SuspiciousPanelProcs)
     foreach ($s in $prePanels) {
         $ev = if ($s.Level -eq 'CRITICAL') { Get-FileEvidenceTag $s.Path ([int]$s.ProcId) } else { '' }
-        Add-Finding 'PanelProcess' ($s.Detail + $ev) $s.Points -Level $s.Level
+        $rel2 = Get-RelevanceScope $s.Path $s.Name
+        $hid7 = if ($s.Path) { $s.Path } else { $s.Name }
+        $isMasq2 = ($s.Detail -match 'MASQUERADED|TAMPERED|masquerading')
+        if ($s.Level -eq 'CRITICAL') {
+            # Masquerade/tampered = behaviour (EmuPath second signal via emulator-scope promotion); else Unsigned
+            Add-SignalFinding 'Process' $hid7 'Unsigned' 'PanelProcess' ($s.Detail + $ev) $s.Points @() 'PanelProcess' $rel2 $s.Name
+            if ($isMasq2 -or ($s.Detail -match 'missing on disk')) { Add-SignalFinding 'Process' $hid7 'EmuPath' 'PanelProcess' ($s.Detail + $ev) $s.Points @() 'PanelProcess' 'Emulator' $s.Name }
+        } else {
+            Add-Finding 'PanelProcess' ($s.Detail + $ev) ([Math]::Min($s.Points, 25)) -Level 'WARNING'
+        }
     }
     Set-CheckStatus 'PanelProcess' 'Ran'
 } catch { Set-CheckStatus 'PanelProcess' 'Failed' }
@@ -3390,18 +3796,26 @@ try {
 try {
     $dnsHits = @(Get-DnsCacheSuspects)
     if ($dnsHits.Count -gt 0) {
-        $hasUnsig = (@($prePanels).Count -gt 0)
-        $dPts = if ($hasUnsig) { 70 } else { 35 }
-        $dLvl = if ($hasUnsig) { 'CRITICAL' } else { 'WARNING' }
+        Flush-SignalStore
+        $hasCorroborated = (@($script:Findings | Where-Object { $_.Level -eq 'CRITICAL' }).Count -gt 0)
+        $dPts = if ($hasCorroborated) { 60 } else { 30 }
+        $dLvl = if ($hasCorroborated) { 'CRITICAL' } else { 'WARNING' }
         Add-Finding 'DnsCache' "Cheat-panel auth domain(s) in local DNS cache: $($dnsHits.Count)" $dPts $dnsHits -Level $dLvl
     }
     Set-CheckStatus 'DnsCache' 'Ran'
 } catch { Set-CheckStatus 'DnsCache' 'Failed' }
 
 try {
-    $svcHits = @(Get-RecentServiceInstalls)
-    if ($svcHits.Count -gt 0) {
-        Add-Finding 'ServiceInstall' "Suspicious service/driver installed (last 48h, Event 7045): $($svcHits.Count)" 80 $svcHits -Level 'CRITICAL'
+    $svcRes = Get-RecentServiceInstalls
+    if ($svcRes.Critical.Count -gt 0) {
+        # v5.8: Genshin mhyprot / Afterburner RTCore64 installs are owner-known dual-use - WARNING, not CRITICAL
+        $ownSvc = @($svcRes.Critical | Where-Object { $_ -match '(?i)(mhyprot|rtcore64|cpuz14)' })
+        $hardSvc = @($svcRes.Critical | Where-Object { $_ -notmatch '(?i)(mhyprot|rtcore64|cpuz14)' })
+        if ($hardSvc.Count -gt 0) { Add-Finding 'ServiceInstall' "Cheat/BYOVD driver installed (last 48h, Event 7045): $($hardSvc.Count)" 80 $hardSvc -Level 'CRITICAL' }
+        if ($ownSvc.Count -gt 0) { Add-Finding 'ServiceInstall' "Dual-use driver installed (owner-known: Genshin/Afterburner/CPU-Z - verify): $($ownSvc.Count)" 20 $ownSvc -Level 'WARNING' }
+    }
+    if ($svcRes.Warning.Count -gt 0) {
+        Add-Finding 'ServiceInstall' "Non-standard user-folder service/driver installed (last 48h, Event 7045): $($svcRes.Warning.Count)" 20 $svcRes.Warning -Level 'WARNING'
     }
     Set-CheckStatus 'ServiceInstall' 'Ran'
 } catch { Set-CheckStatus 'ServiceInstall' 'Failed' }
@@ -3409,10 +3823,10 @@ try {
 try {
     $kmRes = Get-EmulatorKeymapScripts
     if ($kmRes.Advanced.Count -gt 0) {
-        Add-Finding 'KeymapScript' "Advanced emulator .cfg keymap macro/loop script(s): $($kmRes.Advanced.Count)" 65 $kmRes.Advanced -Level 'CRITICAL'
+        Add-Finding 'KeymapScript' "Advanced emulator .cfg keymap macro/loop script(s) (built-in macro feature - verify Commands: move/aim keys): $($kmRes.Advanced.Count)" 30 @($kmRes.Advanced | Select-Object -First 5) -Level 'WARNING'
     }
     if ($kmRes.Basic.Count -gt 0) {
-        Add-Finding 'KeymapScript' "Emulator .cfg keymap script/RepeatedTap found: $($kmRes.Basic.Count)" 40 $kmRes.Basic -Level 'WARNING'
+        Add-Finding 'KeymapScript' "Emulator .cfg keymap script/RepeatedTap found (built-in feature - verify in Controls Editor): $($kmRes.Basic.Count)" 15 @($kmRes.Basic | Select-Object -First 5) -Level 'WARNING'
     }
     Set-CheckStatus 'KeymapScript' 'Ran'
 } catch { Set-CheckStatus 'KeymapScript' 'Failed' }
@@ -3420,7 +3834,9 @@ try {
 try {
     $intHits = @(Get-InterceptionDriverSuspects)
     if ($intHits.Count -gt 0) {
-        Add-Finding 'Interception' "Interception kernel input driver detected: $($intHits.Count)" 80 $intHits -Level 'CRITICAL'
+        $loaded2 = @([AcNative]::GetLoadedKernelDrivers() | Where-Object { $_ -match '(?i)(keyboard\.sys|mouse\.sys|interception)' })
+        if ($loaded2.Count -gt 0) { Add-SignalFinding 'Driver' ([string]$loaded2[0]) 'DriverLoaded' 'Interception' "Interception kernel driver LOADED: $($intHits.Count)" 40 @($intHits) 'Interception' 'System'; Add-SignalFinding 'Driver' ([string]$loaded2[0]) 'Unsigned' 'Interception' "Interception kernel driver LOADED: $($intHits.Count)" 40 @($intHits) 'Interception' 'System' }
+        else { Add-Finding 'Interception' "Interception driver installed (not loaded): $($intHits.Count)" 15 $intHits -Level 'WARNING' }
     }
     Set-CheckStatus 'Interception' 'Ran'
 } catch { Set-CheckStatus 'Interception' 'Failed' }
@@ -3428,7 +3844,7 @@ try {
 try {
     $mcHits = @(Get-MouseCurveSuspects)
     if ($mcHits.Count -gt 0) {
-        Add-Finding 'MouseCurve' "Modified Windows mouse curve / RawAccel detected: $($mcHits.Count)" 30 $mcHits -Level 'WARNING'
+        Add-Finding 'MouseCurve' "Modified Windows mouse curve / RawAccel detected (fair FPS tool - verify if applied to BlueStacks profile): $($mcHits.Count)" 15 $mcHits -Level 'WARNING'
     }
     Set-CheckStatus 'MouseCurve' 'Ran'
 } catch { Set-CheckStatus 'MouseCurve' 'Failed' }
@@ -3436,10 +3852,10 @@ try {
 try {
     $pcaRes = Get-PcaLaunchSuspects
     if ($pcaRes.Critical.Count -gt 0) {
-        Add-Finding 'PcaLog' "Windows 11 PCA log matched cheat/masqueraded EXE (last 48h): $($pcaRes.Critical.Count)" 75 $pcaRes.Critical -Level 'CRITICAL'
+        foreach ($it in $pcaRes.Critical) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'PcaLog' $it 75 @($it) 'PcaLog' }
     }
     if ($pcaRes.Warning.Count -gt 0) {
-        Add-Finding 'PcaLog' "Windows 11 PCA log shows ran & deleted user-folder EXE (last 48h): $($pcaRes.Warning.Count)" 20 $pcaRes.Warning -Level 'WARNING'
+        Add-Finding 'PcaLog' "Windows 11 PCA log shows ran & deleted user-folder EXE (last 48h): $($pcaRes.Warning.Count)" 20 @($pcaRes.Warning | Select-Object -First 5) -Level 'WARNING'
     }
     Set-CheckStatus 'PcaLog' 'Ran'
 } catch { Set-CheckStatus 'PcaLog' 'Failed' }
@@ -3455,7 +3871,10 @@ try {
 try {
     $nbRes = Get-NetworkBypassSuspects $procs
     if ($nbRes.Critical.Count -gt 0) {
-        Add-Finding 'NetworkBypass' "Hosts Garena block or Fake-Lag / WinDivert detected: $($nbRes.Critical.Count)" 75 $nbRes.Critical -Level 'CRITICAL'
+        $wdOnly = @($nbRes.Critical | Where-Object { $_ -match '(?i)WinDivert' -and $_ -notmatch '(?i)(hosts|clumsy|NetLimiter|TMAC)' })
+        $hardNet = @($nbRes.Critical | Where-Object { $_ -notmatch '(?i)WinDivert' -or $_ -match '(?i)(hosts|clumsy|NetLimiter|TMAC)' })
+        if ($hardNet.Count -gt 0) { Add-Finding 'NetworkBypass' "Hosts Garena block or Fake-Lag tool detected: $($hardNet.Count)" 75 $hardNet -Level 'CRITICAL' }
+        if ($wdOnly.Count -gt 0) { Add-Finding 'NetworkBypass' "WinDivert driver active (used by VPNs/firewalls too - verify): $($wdOnly.Count)" 20 $wdOnly -Level 'WARNING' }
     }
     if ($nbRes.Warning.Count -gt 0) {
         Add-Finding 'NetworkBypass' "Active MITM system proxy detected: $($nbRes.Warning.Count)" 40 $nbRes.Warning -Level 'WARNING'
@@ -3474,10 +3893,10 @@ try {
 try {
     $shimRes = Get-ShimCacheSuspects
     if ($shimRes.Critical.Count -gt 0) {
-        Add-Finding 'ShimCache' "ShimCache (AppCompatCache) matched cheat/masqueraded EXE: $($shimRes.Critical.Count)" 75 $shimRes.Critical -Level 'CRITICAL'
+        foreach ($it in $shimRes.Critical) { $ppx = if ($it -match '([A-Z]:\\[^\s\]]+)') { $Matches[1] } else { $it }; Add-SignalFinding 'File' $ppx 'ExecTrace' 'ShimCache' $it 75 @($it) 'ShimCache' }
     }
     if ($shimRes.Warning.Count -gt 0) {
-        Add-Finding 'ShimCache' "ShimCache (AppCompatCache) shows deleted recent user-folder EXE(s): $($shimRes.Warning.Count)" 20 $shimRes.Warning -Level 'WARNING'
+        Add-Finding 'ShimCache' "ShimCache (AppCompatCache) shows deleted recent user-folder EXE(s): $($shimRes.Warning.Count)" 20 @($shimRes.Warning | Select-Object -First 5) -Level 'WARNING'
     }
     Set-CheckStatus 'ShimCache' 'Ran'
 } catch { Add-CheckError 'ShimCache' $_.Exception.Message; Set-CheckStatus 'ShimCache' 'Failed' }
@@ -3485,12 +3904,12 @@ try {
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
 # ---------------------------------------------------------------
+Flush-SignalStore
 $score       = [Math]::Min(100, [int](($script:Findings | Measure-Object Points -Sum).Sum))
-$hasCritical = (@($script:Findings | Where-Object { $_.Level -eq 'CRITICAL' }).Count -gt 0)
 $hasFailedCheck = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
-if     ($hasCritical)                   { $status = 'FAIL';   $level = 'CRITICAL'; $bg = 'Red';    $fg = 'White' }
-elseif ($score -ge 25 -or $hasFailedCheck) { $status = 'REVIEW'; $level = 'WARNING';  $bg = 'Yellow'; $fg = 'Black' }
-else                                    { $status = 'PASS';   $level = 'CLEAN';    $bg = 'Green';  $fg = 'Black' }
+$verd = Get-CorroboratedVerdict $script:Findings $score $hasFailedCheck
+$status = $verd.Status; $level = $verd.Level; $bg = $verd.Bg; $fg = $verd.Fg; $score = $verd.Score
+$hasCritical = ($status -eq 'FAIL')
 
 $script:PreMatchTime    = Get-Date
 $script:PreMatchFlagged = @($script:Findings | Where-Object { $_.Level -ne 'INFO' })
@@ -3593,29 +4012,128 @@ function Write-ChecksRanTable {
         }
     }
     Write-Host ('  ' + $bl + ($hz * 36) + $bm + ($hz * 36) + $br) -ForegroundColor DarkGray
+    if ($script:SuppressedCount -gt 0) { Write-Host ("      (" + $script:SuppressedCount + " uncorroborated item(s) suppressed - no emulator/Free Fire connection)") -ForegroundColor DarkGray }
+}
+
+$script:ReportGroups = @(
+    [pscustomobject]@{ Id='Emu';     Title='1. Emulator & Free Fire';          Cats=@('DllInjection','ProxyDll','MemoryHandle','EmulatorConfig','AndroidAdb','ActiveADB','MobileLink','ConfigIntegrity','Emulator') },
+    [pscustomobject]@{ Id='Cheat';   Title='2. Cheats, Stream-Mode & Kernel';  Cats=@('PanelProcess','ImGui','CaptureHidden','Overlay','KernelDriver','TestSigning','ServiceInstall','DnsCache','NetworkBypass') },
+    [pscustomobject]@{ Id='Macro';   Title='3. Macros & Input';                Cats=@('KeymapScript','Macro','Interception','InputAutomation','MouseCurve','HidDevices') },
+    [pscustomobject]@{ Id='History'; Title='4. Deleted History & Tampering';   Cats=@('BAM','RecycleBin','USN','Prefetch','PcaLog','ShimCache','EventLog','ClockTamper','SelfIntegrity','GhostAlert') },
+    [pscustomobject]@{ Id='Bg';      Title='5. PC Background Notes';           Cats=@('RemoteControl','DefenderExclusion','DefenderThreat','AllowedAppDll','ChildProcess','UsbDetach','ProcessTrace','NewFiles','Allowlist','Display') }
+)
+
+function Get-ReportGroupId([string]$Category) {
+    foreach ($g in $script:ReportGroups) {
+        if ($g.Cats -contains $Category) { return $g.Id }
+    }
+    return 'Bg'
+}
+
+function Compress-EvidenceItems($Items) {
+    $arr = @($Items | Where-Object { $_ })
+    if ($arr.Count -le 1) { return $arr }
+    $counts = [ordered]@{}
+    $sample = @{}
+    foreach ($it in $arr) {
+        $s = [string]$it
+        # Normalize leading timestamp so repeated identical events collapse cleanly to (xN)
+        $norm = ($s -replace '^\[[^\]]+\]\s*', '')
+        if (-not $counts.Contains($norm)) {
+            $counts[$norm] = 1
+            $sample[$norm] = $s
+        } else {
+            $counts[$norm] = $counts[$norm] + 1
+        }
+    }
+    $out = @()
+    foreach ($k in $counts.Keys) {
+        $c = $counts[$k]
+        if ($c -gt 1) { $out += ("$($sample[$k])  (x$c)") } else { $out += $sample[$k] }
+    }
+    return $out
+}
+
+function Write-GroupedFindingsConsole($FindingList, [int]$MaxProofLines = 4) {
+    $realAll = @($FindingList | Where-Object { $_.Level -ne 'INFO' })
+    $tl = [char]0x250C; $tr = [char]0x2510; $bl = [char]0x2514; $br = [char]0x2518
+    $hz = [string]([char]0x2500); $vt = [string]([char]0x2502); $bul = [char]0x25CF
+
+    # Compact 5-section status overview box
+    Write-Host ('  ' + $tl + ($hz * 72) + $tr) -ForegroundColor DarkGray
+    foreach ($g in $script:ReportGroups) {
+        $gHits = @($realAll | Where-Object { (Get-ReportGroupId $_.Category) -eq $g.Id })
+        $gHigh = @($gHits | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+        $gChk  = @($gHits | Where-Object { $_.Level -ne 'CRITICAL' }).Count
+        if ($gHigh -gt 0) {
+            $stTxt = "$gHigh HIGH" + $(if ($gChk -gt 0) { ", $gChk CHECK" } else { '' })
+            $stCol = 'Red'
+        } elseif ($gChk -gt 0) {
+            $stTxt = "$gChk CHECK"
+            $stCol = 'Yellow'
+        } else {
+            $stTxt = 'CLEAN'
+            $stCol = 'Green'
+        }
+        $left = ("  $($g.Title)").PadRight(46, '.')
+        Write-Host ('  ' + $vt) -NoNewline -ForegroundColor DarkGray
+        Write-Host $left -NoNewline -ForegroundColor Gray
+        Write-Host ("  $bul " + $stTxt.PadRight(22)) -NoNewline -ForegroundColor $stCol
+        Write-Host $vt -ForegroundColor DarkGray
+    }
+    Write-Host ('  ' + $bl + ($hz * 72) + $br) -ForegroundColor DarkGray
+
+    if ($realAll.Count -eq 0) {
+        Write-Host ''
+        Write-Badge 'CLEAN' 'All 5 sections are clean - no issues found.'
+        return
+    }
+
+    foreach ($g in $script:ReportGroups) {
+        $gHits = @($realAll | Where-Object { (Get-ReportGroupId $_.Category) -eq $g.Id })
+        if ($gHits.Count -eq 0) { continue }
+        Write-Host ''
+        Write-Host ("  [" + $g.Title.ToUpperInvariant() + "]") -ForegroundColor Cyan
+        # Deduplicate repeated identical finding details in same section
+        $seenF = [ordered]@{}
+        $cntF  = @{}
+        foreach ($f in $gHits) {
+            $fk = "$($f.Level)|$($f.Category)|$($f.Detail -replace '\(PID \d+\)', '(PID *)')"
+            if (-not $seenF.Contains($fk)) { $seenF[$fk] = $f; $cntF[$fk] = 1 }
+            else { $cntF[$fk] = $cntF[$fk] + 1 }
+        }
+        foreach ($fk in $seenF.Keys) {
+            $f   = $seenF[$fk]
+            $rep = if ($cntF[$fk] -gt 1) { "  (x$($cntF[$fk]))" } else { '' }
+            $lbl = if ($checks.Contains($f.Category)) { $checks[$f.Category] } else { $f.Category }
+            $tag = if ($f.Level -eq 'CRITICAL') { ' HIGH ' } else { ' CHECK ' }
+            $tBg = if ($f.Level -eq 'CRITICAL') { 'Red' } else { 'Yellow' }
+            $tFg = if ($f.Level -eq 'CRITICAL') { 'White' } else { 'Black' }
+            $mCol = if ($f.Level -eq 'CRITICAL') { 'Red' } else { 'Yellow' }
+            Write-Host '  ' -NoNewline
+            Write-Host $tag -NoNewline -ForegroundColor $tFg -BackgroundColor $tBg
+            Write-Host ("  {0}: {1}{2}" -f $lbl, $f.Detail, $rep) -ForegroundColor $mCol
+            $cItems = @(Compress-EvidenceItems $f.Items)
+            if ($cItems.Count -gt 0) {
+                $showN = [Math]::Min($cItems.Count, $MaxProofLines)
+                for ($ci = 0; $ci -lt $showN; $ci++) {
+                    Write-Host ("           - $($cItems[$ci])") -ForegroundColor Gray
+                }
+                if ($cItems.Count -gt $showN) {
+                    Write-Host ("           ... +$($cItems.Count - $showN) more item(s) in exported HTML report") -ForegroundColor DarkGray
+                }
+            }
+        }
+    }
 }
 
 function Write-FindingsList {
-    $flagged = 0
-    $notes   = @()
-    foreach ($key in $checks.Keys) {
-        $hits = @($script:Findings | Where-Object { $_.Category -eq $key })
-        $real = @($hits | Where-Object { $_.Level -ne 'INFO' })
-        $info = @($hits | Where-Object { $_.Level -eq 'INFO' })
-        if ($real.Count -gt 0) {
-            $flagged++
-            foreach ($f in $real) {
-                $lvl = if ($f.Level) { $f.Level } else { Get-Level $f.Points }
-                Write-Badge $lvl ("{0}: {1}  (+{2})" -f $checks[$key], $f.Detail, $f.Points) $f.Items -All:($f.Category -like 'Defender*')
-            }
-        }
-        foreach ($f in $info) { $notes += ("{0}: {1}" -f $checks[$key], $f.Detail) }
-    }
-    if ($flagged -eq 0) { Write-Badge 'CLEAN' 'No issues found by the checks that ran.' }
+    Write-GroupedFindingsConsole $script:Findings 4
 }
 
 Show-Header 'PRE-MATCH SCAN RESULT'
 Write-RiskMeter $score $status $fg $bg
+Write-SystemSecurityStatusBox $script:SecurityPosture
 Write-Host ''
 Write-FindingsList
 Write-Section 'CHECKS RAN SUMMARY'
@@ -3725,8 +4243,10 @@ function Invoke-WatchdogScan {
             if ($alerted.ContainsKey($key)) { continue }
             $alerted[$key] = $true
             $path = $null; try { $path = $p.Path } catch { }
-            $stub = [pscustomobject]@{ Name = $p.ProcessName; ProcId = $p.Id; Path = $path; Detail = "PID $($p.Id)" }
-            Invoke-CheatAlert $stub 'AutoHotkey launched mid-match' 'Macro'
+            $sgA = if ($path) { try { Get-DllSignature $path } catch { $null } } else { $null }
+            if ($sgA -and $sgA.Valid) { Add-Timeline 'INFO' 'Macro' "AutoHotkey (signed) launched mid-match (INFO): $($p.ProcessName) (PID $($p.Id))" }
+            elseif ((Get-RelevanceScope $path $p.ProcessName) -ne 'Emulator') { Add-Timeline 'WARNING' 'Macro' "AutoHotkey (unsigned, non-emulator) launched mid-match: $($p.ProcessName) (PID $($p.Id)) $(Hide-User $path)" }
+            else { $stub = [pscustomobject]@{ Name = $p.ProcessName; ProcId = $p.Id; Path = $path; Detail = "PID $($p.Id)" }; Invoke-CheatAlert $stub 'AutoHotkey (unsigned, emulator-scoped) launched mid-match' 'Macro' }
         }
 
         # 6. New memory handles
@@ -3740,7 +4260,9 @@ function Invoke-WatchdogScan {
         foreach ($s in @(Get-DllSuspects)) {
             if ($alerted.ContainsKey($s.Key)) { continue }
             $alerted[$s.Key] = $true
-            Invoke-CheatAlert $s "Injected / proxy DLL inside Emulator detected mid-match: $($s.Reason)" 'DllInjection'
+            $isProxyDll = ([System.IO.Path]::GetFileName([string]$s.Path) -match $GraphicsProxyRegex) -or ($s.Reason -match 'Graphics proxy')
+            if ($isProxyDll) { Invoke-CheatAlert $s "Injected / proxy DLL inside Emulator detected mid-match: $($s.Reason)" 'DllInjection' }
+            else { Add-Timeline 'WARNING' 'DllInjection' "$($s.Reason) | $($s.Path)  [mid-match REVIEW - Inject alone]" }
         }
         if ($script:DllEnumState -eq 'FAILED') {
             $script:DllFailStreak++
@@ -3755,7 +4277,8 @@ function Invoke-WatchdogScan {
         foreach ($s in @(Get-OverlaySuspects)) {
             if ($alerted.ContainsKey($s.Key)) { continue }
             $alerted[$s.Key] = $true
-            Invoke-CheatAlert $s 'Unsigned overlay window detected mid-match' 'Overlay'
+            if ((Get-RelevanceScope $s.Path $s.Name) -eq 'Emulator') { Invoke-CheatAlert $s 'Unsigned overlay window (emulator-scoped) detected mid-match' 'Overlay' }
+            else { Add-Timeline 'WARNING' 'Overlay' "$($s.Detail)  [mid-match REVIEW]" }
         }
 
         # 9. New capture-hidden / Stream-Mode windows (unsigned -> CRITICAL alert, signed -> REVIEW)
@@ -3775,7 +4298,8 @@ function Invoke-WatchdogScan {
         foreach ($s in @(Get-ImGuiSuspects)) {
             if ($alerted.ContainsKey($s.Key)) { continue }
             $alerted[$s.Key] = $true
-            Invoke-CheatAlert $s 'ImGui window (cheat menu framework) detected mid-match' 'ImGui'
+            if ($s.Unsigned) { Invoke-CheatAlert $s 'ImGui window (unsigned, cheat menu framework) detected mid-match' 'ImGui' }
+            else { Add-Timeline 'WARNING' 'ImGui' "$($s.Detail)  [mid-match REVIEW]" }
         }
 
         # 11. Self-integrity / Debugger attached to scanner or emulator mid-match
@@ -3898,7 +4422,7 @@ function Get-ReportSeal($Integrity) {
     try {
         $preFlagged = @($script:PreMatchFlagged)
         $alerts = @($script:TimelineLog |
-            Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
+            Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' -and $_.Category -ne 'GhostAlert' } |
             Sort-Object Time)
         $sb = New-Object System.Text.StringBuilder
         $verTag = "UN$($script:Version -replace '\.','')"
@@ -3924,66 +4448,16 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
     $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $preWarn    = @($preFlagged | Where-Object { $_.Level -eq 'WARNING'  }).Count
     $alerts     = @($script:TimelineLog |
-        Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
+        Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' -and $_.Category -ne 'GhostAlert' } |
         Sort-Object Time)
     $nCrit      = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $nWarn      = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
+    $totalHigh  = $preCrit + $nCrit
+    $totalCheck = $preWarn + $nWarn
     $anyFailed  = (@($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count -gt 0)
     $avgMs      = if ($script:TotalWatchdogScans -gt 0) { [int]($script:ScanTotalMs / $script:TotalWatchdogScans) } else { 0 }
     $durStr     = Format-Span ($script:MatchEndTime - $script:MatchStartTime)
 
-    if ($nCrit -gt 0 -or $preCrit -gt 0) {
-        $vClass = 'fail'; $vBadge = 'FAIL - RED'
-        $vMsg = 'Review required - verify flagged items &amp; proof below.'
-    } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
-        $vClass = 'warn'; $vBadge = 'REVIEW - YELLOW'
-        $vMsg = 'Moderator judgment needed (or a check failed).'
-    } else {
-        $vClass = 'pass'; $vBadge = 'PASS - GREEN'
-        $vMsg = 'No issues found by the checks that ran.'
-    }
-
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
-    [void]$sb.AppendLine("<title>UNKNOWN FAMILY Anti-Cheat Report #$sessionCode</title>")
-    [void]$sb.AppendLine('<style>')
-    [void]$sb.AppendLine('body{margin:0;padding:24px;background:#0b1220;color:#e2e8f0;font-family:Consolas,Menlo,Monaco,monospace;font-size:13px;line-height:1.5}')
-    [void]$sb.AppendLine('.wrap{max-width:1040px;margin:0 auto}')
-    [void]$sb.AppendLine('.hdr{border:1px solid #334155;background:#0f172a;padding:18px 22px;border-radius:8px;margin-bottom:16px}')
-    [void]$sb.AppendLine('.brand{font-size:22px;font-weight:700;letter-spacing:4px;color:#fff;margin:0}')
-    [void]$sb.AppendLine('.sub{color:#94a3b8;font-size:12px;margin-top:4px}')
-    [void]$sb.AppendLine('.notice{color:#94a3b8;font-size:12px;margin-top:10px;border-top:1px solid #1e293b;padding-top:10px}')
-    [void]$sb.AppendLine('.verdict{padding:14px 18px;border-radius:8px;margin-bottom:16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;border:2px solid}')
-    [void]$sb.AppendLine('.verdict.fail{border-color:#ef4444;background:rgba(239,68,68,.12)}.verdict.warn{border-color:#eab308;background:rgba(234,179,8,.12)}.verdict.pass{border-color:#22c55e;background:rgba(34,197,94,.12)}')
-    [void]$sb.AppendLine('.pill{padding:4px 10px;border-radius:4px;font-weight:700;font-size:12px;display:inline-block}')
-    [void]$sb.AppendLine('.pill-crit{background:#dc2626;color:#fff}.pill-warn{background:#eab308;color:#0f172a}.pill-info{background:#06b6d4;color:#0f172a}.pill-pass{background:#16a34a;color:#fff}')
-    [void]$sb.AppendLine('.sec{border:1px solid #1e293b;background:#0f172a;border-radius:8px;padding:16px 20px;margin-bottom:16px}')
-    [void]$sb.AppendLine('.sec h2{margin:0 0 12px 0;font-size:13px;color:#fff;letter-spacing:1px;border-bottom:1px solid #1e293b;padding-bottom:6px}')
-    [void]$sb.AppendLine('.kv{display:grid;grid-template-columns:160px 1fr;gap:4px 12px}.k{color:#94a3b8}.v{color:#f8fafc}.seal{color:#38bdf8;font-weight:700}')
-    [void]$sb.AppendLine('.bar-bg{height:10px;background:#1e293b;border-radius:5px;overflow:hidden;margin:8px 0 14px 0;max-width:340px}.bar-fg{height:100%}')
-    [void]$sb.AppendLine('.finding{margin-bottom:12px;padding:10px 12px;border-radius:6px;background:#111c33;border-left:4px solid #64748b}')
-    [void]$sb.AppendLine('.finding.CRITICAL{border-left-color:#ef4444}.finding.WARNING{border-left-color:#eab308}.finding.INFO{border-left-color:#06b6d4}')
-    [void]$sb.AppendLine('.f-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700}.f-head.CRITICAL{color:#fca5a5}.f-head.WARNING{color:#fde047}.f-head.INFO{color:#67e8f9}')
-    [void]$sb.AppendLine('.f-items{margin:6px 0 0 18px;padding:0;color:#cbd5e1;word-break:break-all}.f-items li{margin:2px 0}')
-    [void]$sb.AppendLine('table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #1e293b}th{color:#94a3b8}')
-    [void]$sb.AppendLine('.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px 16px}')
-    [void]$sb.AppendLine('.chk{display:flex;justify-content:space-between;padding:3px 6px;border-bottom:1px solid #1e293b}.st-Ran{color:#22c55e}.st-Skipped{color:#64748b}.st-Failed{color:#ef4444;font-weight:700}')
-    [void]$sb.AppendLine('</style></head><body><div class="wrap">')
-
-    # Header
-    [void]$sb.AppendLine('<div class="hdr">')
-    [void]$sb.AppendLine("<div class=`"brand`">UNKNOWN FAMILY &middot; ANTI-CHEAT v$($script:Version)</div>")
-    [void]$sb.AppendLine('<div class="sub">100% Offline &middot; Read-Only Audit &middot; Post-Match Audit Report</div>')
-    [void]$sb.AppendLine('<div class="notice">Trying to keep the Bangladesh Free Fire Community clean and fair. Nothing flagged does NOT prove a player is fair, and a flag alone does NOT prove a player is a cheater. Enough solid proof is required before deciding fair or cheater - the final decision always rests with the Moderator.</div>')
-    [void]$sb.AppendLine('</div>')
-
-    # Verdict
-    $vPill = if ($vClass -eq 'fail') { 'pill-crit' } elseif ($vClass -eq 'warn') { 'pill-warn' } else { 'pill-pass' }
-    [void]$sb.AppendLine("<div class=`"verdict $vClass`"><span class=`"pill $vPill`">$vBadge</span><span>$vMsg</span></div>")
-
-    # Section 1: Session Verification
-    [void]$sb.AppendLine('<div class="sec"><h2>1. SESSION VERIFICATION</h2><div class="kv">')
-    [void]$sb.AppendLine("<div class=`"k`">Session Code</div><div class=`"v`">#$sessionCode (must match pre-match scan)</div>")
     $scriptSha = 'In-Memory (irm | iex)'
     if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
         try { $scriptSha = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
@@ -3993,86 +4467,189 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
         $osObj = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
         $osInfo = "$($osObj.Caption) (Build $($osObj.BuildNumber))"
     } catch { }
-    [void]$sb.AppendLine("<div class=`"k`">Report Seal</div><div class=`"v seal`">#$Seal (SHA-256 anti-tamper seal - must match PowerShell screen)</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Script Version</div><div class=`"v`">v$($script:Version)</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Script SHA-256</div><div class=`"v`" style=`"word-break:break-all`">$(ConvertTo-HtmlSafe $scriptSha)</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Windows Build</div><div class=`"v`">$(ConvertTo-HtmlSafe $osInfo)</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Match Start</div><div class=`"v`">$($script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt'))</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Match End</div><div class=`"v`">$($script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt'))</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Duration</div><div class=`"v`">$durStr (hh:mm:ss)</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Risk Score</div><div class=`"v`">$score / 100 ($status)</div>")
-    [void]$sb.AppendLine("<div class=`"k`">Watchdog Perf</div><div class=`"v`">$($script:TotalWatchdogScans) scans | avg $avgMs ms | max $([int]$script:ScanMaxMs) ms | FSW overflows: $($script:FswOverflows)</div>")
-    [void]$sb.AppendLine('</div>')
-    $barCol = if ($preCrit -gt 0 -or $nCrit -gt 0) { '#ef4444' } elseif ($score -ge 25 -or $preWarn -gt 0 -or $nWarn -gt 0) { '#eab308' } else { '#22c55e' }
-    $barPct = [Math]::Max(2, [Math]::Min(100, $score))
-    [void]$sb.AppendLine("<div class=`"bar-bg`"><div class=`"bar-fg`" style=`"width:${barPct}%;background:$barCol`"></div></div>")
+
+    if ($totalHigh -gt 0) {
+        $vClass = 'fail'; $vBadge = 'HIGH RISK'; $vPill = 'pill-crit'
+        $vMsg = 'High-priority emulator/cheat flag - Moderator verification required.'
+    } elseif ($totalCheck -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
+        $vClass = 'warn'; $vBadge = 'CHECK NEEDED'; $vPill = 'pill-warn'
+        $vMsg = 'Normal PC apps can trigger this - Moderator will verify (not a cheat verdict).'
+    } else {
+        $vClass = 'pass'; $vBadge = 'PASS - CLEAN'; $vPill = 'pill-pass'
+        $vMsg = 'All 5 sections clean - no issues detected.'
+    }
+
+    $ranCnt  = @($script:CheckStatus.Values | Where-Object { $_ -eq 'Ran' }).Count
+    $skipCnt = @($script:CheckStatus.Values | Where-Object { $_ -eq 'Skipped' }).Count
+    $failCnt = @($script:CheckStatus.Values | Where-Object { $_ -eq 'Failed' }).Count
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
+    [void]$sb.AppendLine("<title>UNKNOWN FAMILY Audit Report #$sessionCode</title>")
+    [void]$sb.AppendLine('<style>')
+    [void]$sb.AppendLine(':root{--bg:#090d16;--card:#111827;--card2:#162033;--line:#1f2937;--txt:#e5e7eb;--muted:#94a3b8;--red:#ef4444;--amber:#f59e0b;--green:#22c55e;--cyan:#38bdf8}')
+    [void]$sb.AppendLine('*{box-sizing:border-box}body{margin:0;padding:24px 16px;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55}')
+    [void]$sb.AppendLine('.wrap{max-width:980px;margin:0 auto}.mono{font-family:Consolas,Menlo,Monaco,monospace;font-size:12px}')
+    [void]$sb.AppendLine('.hdr{background:linear-gradient(135deg,#0f172a,#172036);border:1px solid #263248;border-radius:12px;padding:20px 24px;margin-bottom:16px}')
+    [void]$sb.AppendLine('.hdr-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}')
+    [void]$sb.AppendLine('.brand{font-size:20px;font-weight:800;letter-spacing:2.5px;color:#fff}.sub{color:var(--muted);font-size:12px;margin-top:2px}')
+    [void]$sb.AppendLine('.seal-chip{background:#0b1324;border:1px solid #1e3a5f;color:var(--cyan);padding:6px 12px;border-radius:8px;font-weight:700}')
+    [void]$sb.AppendLine('.notice{color:var(--muted);font-size:12px;margin-top:12px;padding-top:10px;border-top:1px solid #1e293b}')
+    [void]$sb.AppendLine('.verdict{padding:14px 18px;border-radius:12px;margin-bottom:16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;border:1.5px solid}')
+    [void]$sb.AppendLine('.verdict.fail{border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.10)}.verdict.warn{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.10)}.verdict.pass{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.10)}')
+    [void]$sb.AppendLine('.pill{padding:4px 10px;border-radius:999px;font-weight:700;font-size:11px;letter-spacing:.4px;display:inline-block;text-transform:uppercase}')
+    [void]$sb.AppendLine('.pill-crit{background:var(--red);color:#fff}.pill-warn{background:var(--amber);color:#0f172a}.pill-pass{background:var(--green);color:#052e16}.pill-muted{background:#334155;color:#e2e8f0}')
+    [void]$sb.AppendLine('.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}@media(max-width:720px){.kpis{grid-template-columns:repeat(2,1fr)}}')
+    [void]$sb.AppendLine('.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.kpi-l{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.6px}.kpi-v{font-size:20px;font-weight:800;margin-top:4px;color:#fff}')
+    [void]$sb.AppendLine('.overview{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:16px}@media(max-width:780px){.overview{grid-template-columns:repeat(2,1fr)}}')
+    [void]$sb.AppendLine('.ov-card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}.ov-t{font-size:12px;font-weight:600;color:#cbd5e1}')
+    [void]$sb.AppendLine('.sec{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:14px}')
+    [void]$sb.AppendLine('.sec-hdr{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.sec-title{font-size:14px;font-weight:700;color:#fff}')
+    [void]$sb.AppendLine('.clean-row{color:#86efac;font-size:13px;padding:6px 10px;background:rgba(34,197,94,.07);border-radius:8px;border:1px solid rgba(34,197,94,.2)}')
+    [void]$sb.AppendLine('.item{background:var(--card2);border:1px solid #24324a;border-left:4px solid #64748b;border-radius:8px;padding:11px 14px;margin-bottom:10px}')
+    [void]$sb.AppendLine('.item.CRITICAL{border-left-color:var(--red)}.item.WARNING{border-left-color:var(--amber)}')
+    [void]$sb.AppendLine('.item-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px}')
+    [void]$sb.AppendLine('details{margin-top:8px}summary{cursor:pointer;color:var(--cyan);font-size:12px;font-weight:600;user-select:none}summary:hover{text-decoration:underline}')
+    [void]$sb.AppendLine('.proof{margin:8px 0 0 0;padding:8px 10px 8px 24px;background:#0b1220;border:1px solid #1e293b;border-radius:6px;color:#cbd5e1;word-break:break-all}.proof li{margin:3px 0}')
+    [void]$sb.AppendLine('.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;font-size:12.5px}.k{color:var(--muted)}.v{color:#f8fafc;word-break:break-all}')
+    [void]$sb.AppendLine('table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #1e293b}th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase}')
+    [void]$sb.AppendLine('.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:6px 14px;margin-top:10px}')
+    [void]$sb.AppendLine('.chk{display:flex;justify-content:space-between;padding:4px 8px;background:#0b1220;border-radius:6px;font-size:12px}.st-Ran{color:#4ade80}.st-Skipped{color:#64748b}.st-Failed{color:#f87171;font-weight:700}')
+    [void]$sb.AppendLine('</style></head><body><div class="wrap">')
+
+    # Header
+    [void]$sb.AppendLine('<div class="hdr"><div class="hdr-top"><div>')
+    [void]$sb.AppendLine("<div class=`"brand`">UNKNOWN FAMILY &middot; ANTI-CHEAT v$($script:Version)</div>")
+    [void]$sb.AppendLine('<div class="sub">100% Offline &middot; Read-Only Post-Match Audit Dashboard</div></div>')
+    [void]$sb.AppendLine("<div class=`"seal-chip mono`">Session #$sessionCode &middot; Seal #$Seal</div></div>")
+    [void]$sb.AppendLine('<div class="notice">Trying to keep the Bangladesh Free Fire Community clean and fair. A flag alone does NOT prove cheating, and a clean scan does NOT guarantee fair play. Final decisions always rest with the Moderator.</div></div>')
+
+    # Verdict Banner
+    [void]$sb.AppendLine("<div class=`"verdict $vClass`"><span class=`"pill $vPill`">$vBadge</span><span style=`"font-weight:600`">$vMsg</span><span style=`"margin-left:auto;font-weight:700`">Score $score / 100 &middot; $status</span></div>")
+    if ($script:SuppressedCount -gt 0) { [void]$sb.AppendLine("<div style=`"margin:-8px 0 16px;color:#94a3b8;font-size:12px`">+$($script:SuppressedCount) uncorroborated item(s) suppressed (no emulator/Free Fire connection) - hidden from verdict, not a clean bill of health.</div>") }
+
+    # Top 4 KPI Cards
+    $hCol = if ($totalHigh -gt 0) { '#f87171' } else { '#4ade80' }
+    $cCol = if ($totalCheck -gt 0) { '#fbbf24' } else { '#4ade80' }
+    [void]$sb.AppendLine('<div class="kpis">')
+    [void]$sb.AppendLine("<div class=`"kpi`"><div class=`"kpi-l`">High Alerts</div><div class=`"kpi-v`" style=`"color:$hCol`">$totalHigh</div></div>")
+    [void]$sb.AppendLine("<div class=`"kpi`"><div class=`"kpi-l`">Items to Check</div><div class=`"kpi-v`" style=`"color:$cCol`">$totalCheck</div></div>")
+    [void]$sb.AppendLine("<div class=`"kpi`"><div class=`"kpi-l`">Match Duration</div><div class=`"kpi-v`">$durStr</div></div>")
+    [void]$sb.AppendLine("<div class=`"kpi`"><div class=`"kpi-l`">Watchdog Scans</div><div class=`"kpi-v`">$($script:TotalWatchdogScans) <span style=`"font-size:12px;color:#94a3b8;font-weight:500`">($avgMs ms avg)</span></div></div>")
     [void]$sb.AppendLine('</div>')
 
-    # Section 2: Pre-Match Findings
-    [void]$sb.AppendLine('<div class="sec"><h2>2. PRE-MATCH FINDINGS (EXACT EVIDENCE)</h2>')
-    if ($preFlagged.Count -eq 0) {
-        [void]$sb.AppendLine('<div style="color:#22c55e">No pre-match flags detected.</div>')
-    } else {
-        foreach ($f in $preFlagged) {
-            $lbl = if ($checks.Contains($f.Category)) { $checks[$f.Category] } else { $f.Category }
-            $pCls = if ($f.Level -eq 'CRITICAL') { 'pill-crit' } elseif ($f.Level -eq 'WARNING') { 'pill-warn' } else { 'pill-info' }
-            $tagTxt = if ($f.Level -eq 'CRITICAL') { 'CRITICAL - RED' } elseif ($f.Level -eq 'WARNING') { 'WARNING - YELLOW' } else { 'INFO - CYAN' }
-            $headTxt = ConvertTo-HtmlSafe ("{0}: {1} (+{2})" -f $lbl, $f.Detail, $f.Points)
-            [void]$sb.AppendLine("<div class=`"finding $($f.Level)`"><div class=`"f-head $($f.Level)`"><span class=`"pill $pCls`">$tagTxt</span><span>$headTxt</span></div>")
-            $items = @($f.Items | Where-Object { $_ })
-            if ($items.Count -gt 0) {
-                [void]$sb.AppendLine('<ul class="f-items">')
-                foreach ($it in $items) {
-                    [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$it)) + '</li>')
-                }
-                [void]$sb.AppendLine('</ul>')
+    # System Security Status (BIOS / Kernel / Windows Security)
+    if ($script:SecurityPosture -and $script:SecurityPosture.Count -gt 0) {
+        [void]$sb.AppendLine('<div class="sec"><div class="sec-hdr"><div class="sec-title">System Security Status (BIOS / Kernel / Windows Security)</div></div><div class="overview" style="margin:0">')
+        foreach ($r in $script:SecurityPosture) {
+            $spCls = if ($r.State -eq 'OK') { 'pill-pass' } elseif ($r.State -eq 'CRIT') { 'pill-crit' } else { 'pill-warn' }
+            [void]$sb.AppendLine("<div class=`"ov-card`"><div class=`"ov-t`">$(ConvertTo-HtmlSafe $r.Label)</div><div><span class=`"pill $spCls`">$(ConvertTo-HtmlSafe $r.Value)</span></div></div>")
+        }
+        [void]$sb.AppendLine('</div></div>')
+    }
+
+    # 5-Section Quick Overview Bar
+    [void]$sb.AppendLine('<div class="overview">')
+    foreach ($g in $script:ReportGroups) {
+        $gHits = @($preFlagged | Where-Object { (Get-ReportGroupId $_.Category) -eq $g.Id })
+        $gHigh = @($gHits | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+        $gChk  = @($gHits | Where-Object { $_.Level -ne 'CRITICAL' }).Count
+        if ($gHigh -gt 0) { $bp = "<span class=`"pill pill-crit`">$gHigh HIGH</span>" }
+        elseif ($gChk -gt 0) { $bp = "<span class=`"pill pill-warn`">$gChk CHECK</span>" }
+        else { $bp = '<span class="pill pill-pass">CLEAN</span>' }
+        [void]$sb.AppendLine("<div class=`"ov-card`"><div class=`"ov-t`">$(ConvertTo-HtmlSafe $g.Title)</div><div>$bp</div></div>")
+    }
+    [void]$sb.AppendLine('</div>')
+
+    # 5 Organized Sections
+    foreach ($g in $script:ReportGroups) {
+        $gHits = @($preFlagged | Where-Object { (Get-ReportGroupId $_.Category) -eq $g.Id })
+        $gHigh = @($gHits | Where-Object { $_.Level -eq 'CRITICAL' }).Count
+        $gChk  = @($gHits | Where-Object { $_.Level -ne 'CRITICAL' }).Count
+        $sPill = if ($gHigh -gt 0) { "<span class=`"pill pill-crit`">$gHigh HIGH</span>" } elseif ($gChk -gt 0) { "<span class=`"pill pill-warn`">$gChk CHECK</span>" } else { '<span class="pill pill-pass">CLEAN</span>' }
+        [void]$sb.AppendLine("<div class=`"sec`"><div class=`"sec-hdr`"><div class=`"sec-title`">$(ConvertTo-HtmlSafe $g.Title)</div>$sPill</div>")
+        if ($gHits.Count -eq 0) {
+            [void]$sb.AppendLine('<div class="clean-row">No issues detected in this section.</div>')
+        } else {
+            # Deduplicate identical findings inside section
+            $seenF = [ordered]@{}
+            $cntF  = @{}
+            foreach ($f in $gHits) {
+                $fk = "$($f.Level)|$($f.Category)|$($f.Detail -replace '\(PID \d+\)', '(PID *)')"
+                if (-not $seenF.Contains($fk)) { $seenF[$fk] = $f; $cntF[$fk] = 1 }
+                else { $cntF[$fk] = $cntF[$fk] + 1 }
             }
-            [void]$sb.AppendLine('</div>')
+            foreach ($fk in $seenF.Keys) {
+                $f   = $seenF[$fk]
+                $rep = if ($cntF[$fk] -gt 1) { " (x$($cntF[$fk]))" } else { '' }
+                $lbl = if ($checks.Contains($f.Category)) { $checks[$f.Category] } else { $f.Category }
+                $pCls = if ($f.Level -eq 'CRITICAL') { 'pill-crit' } else { 'pill-warn' }
+                $pTag = if ($f.Level -eq 'CRITICAL') { 'HIGH' } else { 'CHECK' }
+                $headTxt = ConvertTo-HtmlSafe ("{0}: {1}{2}" -f $lbl, $f.Detail, $rep)
+                [void]$sb.AppendLine("<div class=`"item $($f.Level)`"><div class=`"item-head`"><span class=`"pill $pCls`">$pTag</span><span>$headTxt</span></div>")
+                $cItems = @(Compress-EvidenceItems $f.Items)
+                if ($cItems.Count -gt 0) {
+                    $openAttr = if ($f.Level -eq 'CRITICAL' -and $cItems.Count -le 6) { ' open' } else { '' }
+                    [void]$sb.AppendLine("<details$openAttr><summary>View exact evidence ($($cItems.Count) item(s))</summary><ul class=`"proof mono`">")
+                    $htmlItems = @($cItems | Select-Object -First 4)
+                    foreach ($it in $htmlItems) { [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$it)) + '</li>') }
+                    if ($cItems.Count -gt 4) { [void]$sb.AppendLine("<li>... +$($cItems.Count - 4) more item(s) suppressed for brevity</li>") }
+                    [void]$sb.AppendLine('</ul></details>')
+                }
+                [void]$sb.AppendLine('</div>')
+            }
         }
+        [void]$sb.AppendLine('</div>')
     }
+
+    # Mid-Match Timeline & Scan Continuity (only shown if events exist)
+    if ($Integrity.Suspicious -or $alerts.Count -gt 0) {
+        [void]$sb.AppendLine('<div class="sec"><div class="sec-hdr"><div class="sec-title">Mid-Match Events &amp; Scan Continuity</div></div>')
+        if ($Integrity.Suspicious) {
+            [void]$sb.AppendLine('<div class="item WARNING"><div class="item-head"><span class="pill pill-warn">CHECK</span><span>SCAN INTERRUPTION - REVIEW (PC sleep, high load, or pause)</span></div><ul class="proof mono">')
+            foreach ($r in @($Integrity.Reasons)) { [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$r)) + '</li>') }
+            [void]$sb.AppendLine('</ul></div>')
+        }
+        if ($alerts.Count -gt 0) {
+            [void]$sb.AppendLine('<table><thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Details</th></tr></thead><tbody>')
+            foreach ($e in $alerts) {
+                $tStr = $e.Time.ToString('hh:mm:ss tt')
+                $pCls = if ($e.Level -eq 'CRITICAL') { 'pill-crit' } else { 'pill-warn' }
+                $pTag = if ($e.Level -eq 'CRITICAL') { 'HIGH' } else { 'CHECK' }
+                [void]$sb.AppendLine("<tr><td class=`"mono`" style=`"white-space:nowrap`">$tStr</td><td><span class=`"pill $pCls`">$pTag</span></td><td>$(ConvertTo-HtmlSafe $e.Category)</td><td class=`"mono`" style=`"word-break:break-all`">$(ConvertTo-HtmlSafe $e.Message)</td></tr>")
+            }
+            [void]$sb.AppendLine('</tbody></table>')
+        }
+        [void]$sb.AppendLine('</div>')
+    }
+
+    # Session Metadata & Collapsible Checks Summary
+    [void]$sb.AppendLine('<div class="sec"><div class="sec-hdr"><div class="sec-title">Session Verification &amp; Audit Metadata</div></div><div class="kv">')
+    [void]$sb.AppendLine("<div class=`"k`">Session Code</div><div class=`"v mono`">#$sessionCode</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Report Seal</div><div class=`"v mono`" style=`"color:#38bdf8;font-weight:700`">#$Seal (SHA-256)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Script Version</div><div class=`"v mono`">v$($script:Version)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Script SHA-256</div><div class=`"v mono`">$(ConvertTo-HtmlSafe $scriptSha)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Windows Build</div><div class=`"v`">$(ConvertTo-HtmlSafe $osInfo)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Match Window</div><div class=`"v mono`">$($script:MatchStartTime.ToString('yyyy-MM-dd hh:mm:ss tt')) -> $($script:MatchEndTime.ToString('yyyy-MM-dd hh:mm:ss tt')) ($durStr)</div>")
+    [void]$sb.AppendLine("<div class=`"k`">Watchdog Perf</div><div class=`"v mono`">$($script:TotalWatchdogScans) scans | avg $avgMs ms | max $([int]$script:ScanMaxMs) ms | FSW overflows: $($script:FswOverflows) | Suppressed (uncorroborated): $($script:SuppressedCount)</div>")
     [void]$sb.AppendLine('</div>')
-
-    # Section 3: Scan Continuity
-    if ($Integrity.Suspicious) {
-        [void]$sb.AppendLine('<div class="sec"><h2>3. SCAN CONTINUITY</h2><div class="finding WARNING"><div class="f-head WARNING"><span class="pill pill-warn">WARNING - YELLOW</span><span>SCAN INTERRUPTION - REVIEW (PC sleep, high load, or pause)</span></div><ul class="f-items">')
-        foreach ($r in @($Integrity.Reasons)) {
-            [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe ([string]$r)) + '</li>')
-        }
-        [void]$sb.AppendLine('</ul></div></div>')
-    }
-
-    # Section 4: Chronological Alerts
-    [void]$sb.AppendLine('<div class="sec"><h2>4. CHRONOLOGICAL ALERTS (DURING / AFTER THE MATCH)</h2>')
-    if ($alerts.Count -eq 0) {
-        [void]$sb.AppendLine('<div style="color:#22c55e">No mid-match alerts recorded.</div>')
-    } else {
-        [void]$sb.AppendLine('<table><thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Details</th></tr></thead><tbody>')
-        foreach ($e in $alerts) {
-            $pCls = if ($e.Level -eq 'CRITICAL') { 'pill-crit' } elseif ($e.Level -eq 'WARNING') { 'pill-warn' } else { 'pill-info' }
-            $tagTxt = if ($e.Level -eq 'CRITICAL') { 'CRITICAL' } elseif ($e.Level -eq 'WARNING') { 'WARNING' } else { 'INFO' }
-            [void]$sb.AppendLine("<tr><td style=`"white-space:nowrap`">$($e.Time.ToString('hh:mm:ss tt'))</td><td><span class=`"pill $pCls`">$tagTxt</span></td><td>$(ConvertTo-HtmlSafe $e.Category)</td><td style=`"word-break:break-all`">$(ConvertTo-HtmlSafe $e.Message)</td></tr>")
-        }
-        [void]$sb.AppendLine('</tbody></table>')
-    }
-    [void]$sb.AppendLine('</div>')
-
-    # Section 5: Checks Ran Summary
-    [void]$sb.AppendLine('<div class="sec"><h2>5. CHECKS RAN SUMMARY</h2><div class="grid">')
+    [void]$sb.AppendLine("<details style=`"margin-top:12px`"><summary>Checks Ran Summary ($ranCnt Ran &middot; $skipCnt Skipped &middot; $failCnt Failed)</summary><div class=`"grid mono`">")
     foreach ($k in $script:CheckStatus.Keys) {
         $st = [string]$script:CheckStatus[$k]
         [void]$sb.AppendLine("<div class=`"chk`"><span>$(ConvertTo-HtmlSafe $k)</span><span class=`"st-$st`">$st</span></div>")
     }
-    [void]$sb.AppendLine('</div></div>')
+    [void]$sb.AppendLine('</div></details></div>')
+
     if ($script:CheckErrors.Count -gt 0) {
-        [void]$sb.AppendLine('<div class="sec"><h2>CHECK ERRORS / ACCESS DENIED</h2><ul class="f-items">')
-        foreach ($ce in $script:CheckErrors) {
-            [void]$sb.AppendLine('<li><strong>' + (ConvertTo-HtmlSafe $ce.Check) + ':</strong> ' + (ConvertTo-HtmlSafe $ce.Error) + '</li>')
-        }
+        [void]$sb.AppendLine('<div class="sec"><div class="sec-hdr"><div class="sec-title">Check Execution Notes</div></div><ul class="proof mono">')
+        foreach ($ce in $script:CheckErrors) { [void]$sb.AppendLine('<li>' + (ConvertTo-HtmlSafe "$($ce.Check): $($ce.Error)") + '</li>') }
         [void]$sb.AppendLine('</ul></div>')
     }
+
     [void]$sb.AppendLine('</div></body></html>')
 
-    $outDir = [Environment]::GetFolderPath('Desktop')
+    $outDir = ''
+    try { $outDir = [Environment]::GetFolderPath('Desktop') } catch { }
     if (-not $outDir -or -not (Test-Path -LiteralPath $outDir)) { $outDir = $env:TEMP }
     $fileName = "UN_Report_{0}_{1}.html" -f $sessionCode, (Get-Date -Format 'yyyyMMdd_HHmmss')
     $outPath  = Join-Path $outDir $fileName
@@ -4101,17 +4678,12 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
     $preCrit    = @($preFlagged | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $preWarn    = @($preFlagged | Where-Object { $_.Level -eq 'WARNING'  }).Count
 
-    if ($preFlagged.Count -gt 0) {
-        Write-Section '2. PRE-MATCH FINDINGS (EXACT EVIDENCE)'
-        Write-Host ("  Pre-match scan ran at {0}  |  risk score {1} / 100  |  {2}" -f $script:PreMatchTime.ToString('yyyy-MM-dd hh:mm:ss tt'), $score, $status) -ForegroundColor White
-        foreach ($f in $preFlagged) {
-            $lbl = if ($checks.Contains($f.Category)) { $checks[$f.Category] } else { $f.Category }
-            Write-Badge $f.Level ("{0}: {1}  (+{2})" -f $lbl, $f.Detail, $f.Points) $f.Items -All
-        }
-    }
+    Write-Section '2. ORGANIZED AUDIT SUMMARY (5 SECTIONS)'
+    Write-GroupedFindingsConsole $preFlagged 5
+    if ($script:SuppressedCount -gt 0) { Write-Host ("  (+" + $script:SuppressedCount + " uncorroborated item(s) suppressed - no emulator/Free Fire connection, not shown)" ) -ForegroundColor DarkGray }
 
     $alerts = @($script:TimelineLog |
-        Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' } |
+        Where-Object { $_.Level -ne 'INFO' -and $_.Category -ne 'Integrity' -and $_.Category -ne 'PreMatch' -and $_.Category -ne 'GhostAlert' } |
         Sort-Object Time)
     $nCrit = @($alerts | Where-Object { $_.Level -eq 'CRITICAL' }).Count
     $nWarn = @($alerts | Where-Object { $_.Level -eq 'WARNING'  }).Count
@@ -4123,7 +4695,9 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
 
     if ($alerts.Count -gt 0) {
         Write-Section '4. CHRONOLOGICAL ALERTS (DURING / AFTER THE MATCH)'
-        foreach ($e in $alerts) { Write-TimelineLine $e }
+        $shownAlerts = @($alerts | Select-Object -First 25)
+        foreach ($e in $shownAlerts) { Write-TimelineLine $e }
+        if ($alerts.Count -gt 25) { Write-Host "      ... +$($alerts.Count - 25) more event(s) in exported HTML report" -ForegroundColor DarkGray }
     }
 
     if ($script:CheckErrors.Count -gt 0) {
@@ -4138,10 +4712,10 @@ function Show-PostMatchReport($Integrity, [string]$Seal) {
     $dHZ = [string]([char]0x2550); $dVT = [string]([char]0x2551); $bul = [char]0x25CF
     if ($nCrit -gt 0 -or $preCrit -gt 0) {
         $vCol = 'Red'; $vBadge = 'FAIL - RED'; $vBg = 'Red'; $vFg = 'White'
-        $vMsg = 'Review required - verify flagged items & proof above.'
+        $vMsg = 'High-priority emulator/cheat flag - Moderator verification required.'
     } elseif ($nWarn -gt 0 -or $preWarn -gt 0 -or $Integrity.Suspicious -or $script:EmuInterruptions -gt 0 -or $anyFailed) {
         $vCol = 'Yellow'; $vBadge = 'REVIEW - YELLOW'; $vBg = 'Yellow'; $vFg = 'Black'
-        $vMsg = 'Moderator judgment needed (or a check failed).'
+        $vMsg = 'Normal PC apps can trigger this - Moderator will verify (not a cheat verdict).'
     } else {
         $vCol = 'Green'; $vBadge = 'PASS - GREEN'; $vBg = 'Green'; $vFg = 'Black'
         $vMsg = 'No issues found by the checks that ran.'
@@ -4314,7 +4888,7 @@ try {
                     $pn = [string]$ev.SourceEventArgs.NewEvent.ProcessName
                     $ppid = [int]$ev.SourceEventArgs.NewEvent.ProcessID
                     $base = [System.IO.Path]::GetFileNameWithoutExtension($pn)
-                    if ($base -match $CheatPanelNameRegex -and $ppid -ne $PID) {
+                    if ((Test-TierAExact $pn) -or ($base -match $CheatPanelNameRegex -and (Get-RelevanceScope $pn $base) -eq 'Emulator') -and $ppid -ne $PID) {
                         $cmd = ''
                         try { $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$ppid" -ErrorAction SilentlyContinue).CommandLine } catch { }
                         Add-Timeline 'CRITICAL' 'ProcessTrace' "Cheat/Panel process started mid-match (Inject & Close): $pn (PID $ppid) $cmd"
