@@ -3828,6 +3828,12 @@ try {
 $preDll = @()
 try {
     $preDll = @(Get-DllSuspects)
+    $dllRetry = 0
+    while ($preDll.Count -eq 0 -and $script:DllEnumState -eq 'FAILED' -and $dllRetry -lt 3) {
+        $dllRetry++
+        Start-Sleep -Milliseconds 1500
+        $preDll = @(Get-DllSuspects)
+    }
     if ($preDll.Count -gt 0) {
         $dllItems = @($preDll | ForEach-Object { "$($_.Reason) | $(Hide-User $_.Path) | SHA-256 $($_.Hash)" })
         # v5.8: Inject alone = WARNING; Inject + ProxyDll (proxy-named DLL in emulator dir) = CRITICAL.
@@ -4465,6 +4471,9 @@ function Invoke-WatchdogScan {
             }
         } elseif ($script:DllEnumState -eq 'OK') {
             $script:DllFailStreak = 0
+            if ($script:CheckStatus['DllInjection'] -ne 'Ran') {
+                Set-CheckStatus 'DllInjection' 'Ran'
+            }
         }
 
         # 8. New overlays
