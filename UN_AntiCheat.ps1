@@ -1,6 +1,6 @@
 <#
 =====================================================================
- UN_AntiCheat.ps1  (v5.10 - AUTO DLL DEEP INSPECTOR + 5-CARD SECURITY STATUS FIX)
+ UN_AntiCheat.ps1  (v5.11 - HYBRIDCLR ADB + ANTI-BYPASS TAMPER + ADS + STRIPPED OS)
 
  For: BlueStacks 4/5, MSI App Player, LDPlayer, MEmu, SmartGaGa
  Run: Elevated, 64-bit Windows PowerShell (console, not ISE)
@@ -108,7 +108,7 @@
 # ---------------------------------------------------------------
 # CONFIGURATION (Organizers edit this section)
 # ---------------------------------------------------------------
-$script:Version              = '5.10'
+$script:Version              = '5.11'
 $WatchdogSeconds     = 5      # Fast watchdog tick (Medium=20s, Slow=60s)
 $BamLookbackHrs      = 48     # How far back to examine BAM entries
 $PrefetchMinAgeMin   = 15     # Oldest prefetch file must be older than this
@@ -470,6 +470,28 @@ function Get-SystemSecurityPosture {
         }
     }
     [void]$rows.Add([pscustomobject]@{ Label = 'Windows Security (Defender)'; Value = $defVal; State = $defState })
+
+    # 6. Stripped / Custom Windows OS Detection (explains why Defender/SysMain/HVCI may be OFF on fair low-end PCs)
+    $script:CustomOsName = $null
+    try {
+        $osHits = @()
+        if ((Test-Path -LiteralPath 'C:\Windows\AtlasModules') -or (Test-Path -LiteralPath 'C:\ProgramData\AtlasOS')) { $osHits += 'AtlasOS' }
+        if ((Test-Path -LiteralPath 'C:\Windows\Revision') -or (Test-Path -LiteralPath 'C:\ProgramData\Revision') -or (Test-Path -LiteralPath 'C:\Program Files\Revision Tool')) { $osHits += 'ReviOS' }
+        if ((Test-Path -LiteralPath 'C:\Windows\GhostToolbox') -or (Test-Path -LiteralPath 'C:\GhostToolbox')) { $osHits += 'Ghost Spectre' }
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+        if ($cv) {
+            $osStr = ("$($cv.ProductName) $($cv.EditionID) $($cv.RegisteredOrganization)")
+            if ($osStr -match '(?i)Atlas')  { $osHits += 'AtlasOS' }
+            if ($osStr -match '(?i)ReviOS|Revision') { $osHits += 'ReviOS' }
+            if ($osStr -match '(?i)Ghost')  { $osHits += 'Ghost Spectre' }
+            if ($osStr -match '(?i)Tiny1[01]') { $osHits += 'Tiny10/11' }
+        }
+        $osHits = @($osHits | Select-Object -Unique)
+        if ($osHits.Count -gt 0) {
+            $script:CustomOsName = ($osHits -join '/')
+            [void]$rows.Add([pscustomobject]@{ Label = 'Windows OS Build Type'; Value = ("Modified ($($script:CustomOsName))"); State = 'WARN' })
+        }
+    } catch { }
 
     return $rows.ToArray()
 }
@@ -2923,6 +2945,14 @@ function Invoke-PreMatchAdbAudit {
             if ($tsHits.Count -gt 0 -and -not $isRecentGameUpdate) {
                 Add-SignalFinding 'File' "obbt:$ser" 'ControlChannel' 'AndroidAdb' "Free Fire OBB/AssetBundle file(s) modified in last 3h without game update [$ser]: $($tsHits.Count)" 75 $tsHits 'AndroidAdb' 'FF'
             }
+
+            # 7. Modern Shizuku / HybridCLR Hotfix Panel artifacts (localconfig.json testCodePatch, Assembly-CSharp-patch.bytes, msdk_http_cache/*.so)
+            $hcCmd = "for d in /sdcard/Android/data/com.dts.freefire*/files; do if [ -d `$d ]; then if [ -f `$d/Assembly-CSharp-patch.bytes ]; then echo PATCH:`$d/Assembly-CSharp-patch.bytes; fi; if [ -f `$d/reporfnew.db ]; then echo DB:`$d/reporfnew.db; fi; if [ -f `$d/localconfig.json ] && grep -qi 'testCodePatch' `$d/localconfig.json 2>/dev/null; then echo CFG:`$d/localconfig.json; fi; if [ -d `$d/msdk_http_cache ]; then find `$d/msdk_http_cache -maxdepth 3 -type f -name '*.so' 2>/dev/null; fi; fi; done"
+            $hcRaw = Invoke-ExeTimeout $adbExe ("-s $ser shell $hcCmd") 8000
+            $hcHits = @(if ($hcRaw) { ($hcRaw -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^find:' } | Select-Object -Unique })
+            if ($hcHits.Count -gt 0) {
+                Add-SignalFinding 'File' "hybridclr:$ser" 'ControlChannel' 'AndroidAdb' "Modern Free Fire HybridCLR / Shizuku panel artifact(s) detected [$ser]: $($hcHits.Count)" 85 $hcHits 'AndroidAdb' 'FF'
+            }
         }
 
         # Clean up temporary ADB connection & daemon
@@ -3539,6 +3569,99 @@ function Get-ShimCacheSuspects {
     return [pscustomobject]@{ Critical = @($crit | Select-Object -First 10 -Unique); Warning = @($warn | Select-Object -First 10 -Unique) }
 }
 
+function Get-ForensicTamperSuspects {
+    $warn = @(); $info = @()
+    $since48 = (Get-Date).AddHours(-48)
+
+    # 1. Read-Only .pf files in C:\Windows\Prefetch (classic anti-forensic trick to freeze timestamps)
+    $pfDir = "$env:SystemRoot\Prefetch"
+    if (Test-Path -LiteralPath $pfDir) {
+        try {
+            $roPf = @(Get-ChildItem -LiteralPath $pfDir -Filter '*.pf' -File -ErrorAction SilentlyContinue |
+                Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0 })
+            if ($roPf.Count -gt 0) {
+                $sample = ($roPf | Select-Object -First 5 -ExpandProperty Name) -join ', '
+                $warn += "Read-Only Prefetch (.pf) file(s) detected ($($roPf.Count)) - blocks Windows execution logging: $sample"
+            }
+        } catch { }
+    }
+
+    # 2. USN Journal explicit deletion events (Security 3079 or NTFS Operational 501 in last 48h)
+    try {
+        $usnDelSec = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 3079; StartTime = $since48 } -ErrorAction SilentlyContinue)
+        if ($usnDelSec.Count -gt 0) {
+            $ts = $usnDelSec[0].TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
+            $warn += "[$ts] NTFS USN Journal was explicitly DELETED (Security Event 3079, count: $($usnDelSec.Count))"
+        }
+    } catch { }
+    try {
+        $usnDelNtfs = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Ntfs/Operational'; Id = 501; StartTime = $since48 } -ErrorAction SilentlyContinue)
+        if ($usnDelNtfs.Count -gt 0) {
+            $ts = $usnDelNtfs[0].TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
+            $warn += "[$ts] NTFS USN Journal deletion recorded (NTFS Event 501, count: $($usnDelNtfs.Count))"
+        }
+    } catch { }
+
+    # 3. FileInfo filter driver unload (System Event ID 1 mentioning FileInfo in last 48h)
+    try {
+        $fiEvt = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1; StartTime = $since48 } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match '(?i)FileInfo' })
+        if ($fiEvt.Count -gt 0) {
+            $ts = $fiEvt[0].TimeCreated.ToString('yyyy-MM-dd hh:mm tt')
+            $warn += "[$ts] FileInfo kernel filter unload event detected (System Event 1) - disables Prefetch tracing"
+        }
+    } catch { }
+
+    # 4. Critical forensic services stopped/disabled (SysMain, PcaSvc, DPS, EventLog)
+    try {
+        $stopped = @()
+        foreach ($svcName in @('SysMain', 'PcaSvc', 'DPS', 'EventLog')) {
+            $sv = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if ($sv -and $sv.Status -ne 'Running') {
+                $stopped += "$svcName ($($sv.Status))"
+            }
+        }
+        if ($stopped.Count -gt 0) {
+            if ($script:CustomOsName) {
+                $info += "Forensic service(s) stopped on $($script:CustomOsName) build (expected on stripped OS): $($stopped -join ', ')"
+            } else {
+                $info += "Forensic service(s) not running (verify if manually disabled): $($stopped -join ', ')"
+            }
+        }
+    } catch { }
+
+    return [pscustomobject]@{ Warning = @($warn | Select-Object -Unique); Info = @($info | Select-Object -Unique) }
+}
+
+function Get-AdsSuspects {
+    $hits = @()
+    $benignStreams = '(?i)^(:?\$DATA|Zone\.Identifier|SmartScreen|OECustomProperty|com\.dropbox\.attrs|encryptable|AFP_AfpInfo|AFP_Resource|SummaryInformation|DocumentSummaryInformation|favicon)$'
+    $scanDirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($emu in (Get-RunningEmulators)) {
+        try { if ($emu.Path) { $d = Split-Path -Parent $emu.Path; if ($d -and (Test-Path -LiteralPath $d)) { [void]$scanDirs.Add($d) } } } catch { }
+    }
+    foreach ($ud in @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:USERPROFILE 'Downloads'))) {
+        if ($ud -and (Test-Path -LiteralPath $ud)) { [void]$scanDirs.Add($ud) }
+    }
+    $checked = 0
+    foreach ($dir in $scanDirs) {
+        if ($checked -ge 400) { break }
+        try {
+            foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)) {
+                $checked++
+                if ($checked -gt 400) { break }
+                $streams = @(Get-Item -LiteralPath $f.FullName -Stream * -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Stream -and ($_.Stream -notmatch $benignStreams) })
+                foreach ($st in $streams) {
+                    $kb = [int][Math]::Round($st.Length / 1024.0)
+                    $hits += "Hidden NTFS Alternate Data Stream: $(Hide-User $f.FullName):$($st.Stream) (${kb} KB)"
+                }
+            }
+        } catch { }
+    }
+    return @($hits | Select-Object -First 15 -Unique)
+}
+
 # ---------------------------------------------------------------
 # 4. SESSION CODE & DISPLAY CHECK
 # ---------------------------------------------------------------
@@ -4101,6 +4224,25 @@ try {
     Set-CheckStatus 'ShimCache' 'Ran'
 } catch { Add-CheckError 'ShimCache' $_.Exception.Message; Set-CheckStatus 'ShimCache' 'Failed' }
 
+try {
+    $ftRes = Get-ForensicTamperSuspects
+    if ($ftRes.Warning.Count -gt 0) {
+        Add-Finding 'ForensicTamper' "Anti-forensic / trace-tampering indicator(s) detected: $($ftRes.Warning.Count)" 30 $ftRes.Warning -Level 'WARNING'
+    }
+    foreach ($fi in $ftRes.Info) {
+        Add-Finding 'ForensicTamper' $fi 0 -Level 'INFO'
+    }
+    Set-CheckStatus 'ForensicTamper' 'Ran'
+} catch { Add-CheckError 'ForensicTamper' $_.Exception.Message; Set-CheckStatus 'ForensicTamper' 'Failed' }
+
+try {
+    $adsHits = @(Get-AdsSuspects)
+    if ($adsHits.Count -gt 0) {
+        Add-Finding 'AdsScan' "Hidden NTFS Alternate Data Stream(s) found: $($adsHits.Count)" 30 $adsHits -Level 'WARNING'
+    }
+    Set-CheckStatus 'AdsScan' 'Ran'
+} catch { Add-CheckError 'AdsScan' $_.Exception.Message; Set-CheckStatus 'AdsScan' 'Failed' }
+
 # ---------------------------------------------------------------
 # 7. RISK SCORING + PRE-MATCH RESULT DISPLAY
 # ---------------------------------------------------------------
@@ -4161,6 +4303,8 @@ $checks = [ordered]@{
     NetworkBypass     = 'Hosts Garena block, MITM proxy & Fake-Lag'
     UsbDetach         = 'Removable USB / VHD unmount trace (2h)'
     ShimCache         = 'ShimCache (AppCompatCache) execution history'
+    ForensicTamper    = 'Anti-forensic tamper (Read-Only Prefetch / USN wipe / FileInfo)'
+    AdsScan           = 'Hidden NTFS Alternate Data Streams (ADS)'
 }
 
 function Write-RiskMeter([int]$RiskScore, [string]$StatusLabel, [string]$BadgeFg, [string]$BadgeBg) {
@@ -4219,7 +4363,7 @@ $script:ReportGroups = @(
     [pscustomobject]@{ Id='Emu';     Title='1. Emulator & Free Fire';          Cats=@('DllInjection','ProxyDll','MemoryHandle','EmulatorConfig','AndroidAdb','ActiveADB','MobileLink','ConfigIntegrity','Emulator') },
     [pscustomobject]@{ Id='Cheat';   Title='2. Cheats, Stream-Mode & Kernel';  Cats=@('PanelProcess','ImGui','CaptureHidden','Overlay','KernelDriver','TestSigning','ServiceInstall','DnsCache','NetworkBypass') },
     [pscustomobject]@{ Id='Macro';   Title='3. Macros & Input';                Cats=@('KeymapScript','Macro','Interception','InputAutomation','MouseCurve','HidDevices') },
-    [pscustomobject]@{ Id='History'; Title='4. Deleted History & Tampering';   Cats=@('BAM','RecycleBin','USN','Prefetch','PcaLog','ShimCache','EventLog','ClockTamper','SelfIntegrity','GhostAlert') },
+    [pscustomobject]@{ Id='History'; Title='4. Deleted History & Tampering';   Cats=@('BAM','RecycleBin','USN','Prefetch','PcaLog','ShimCache','ForensicTamper','AdsScan','EventLog','ClockTamper','SelfIntegrity','GhostAlert') },
     [pscustomobject]@{ Id='Bg';      Title='5. PC Background Notes';           Cats=@('RemoteControl','DefenderExclusion','DefenderThreat','AllowedAppDll','ChildProcess','UsbDetach','ProcessTrace','NewFiles','Allowlist','Display') }
 )
 
@@ -4790,6 +4934,21 @@ function Export-HtmlReport($Integrity, [string]$Seal) {
                 $pTag = if ($f.Level -eq 'CRITICAL') { 'HIGH' } else { 'CHECK' }
                 $headTxt = ConvertTo-HtmlSafe ("{0}: {1}{2}" -f $lbl, $f.Detail, $rep)
                 [void]$sb.AppendLine("<div class=`"item $($f.Level)`"><div class=`"item-head`"><span class=`"pill $pCls`">$pTag</span><span>$headTxt</span></div>")
+                if ($f.Level -eq 'WARNING') {
+                    $fairHint = switch ($f.Category) {
+                        'KeymapScript'   { 'Usually fair if BlueStacks/MSI Controls Editor shows only normal sit-up/gloo/emote binds with no auto-aim or loop macro.' }
+                        'PanelProcess'   { 'Usually fair if this is a normal portable utility, FPS booster, or developer tool unrelated to the emulator.' }
+                        'RemoteControl'  { 'Usually fair if only a background service is running - confirm no active remote session during the match.' }
+                        'ForensicTamper' { 'SysMain/Prefetch may be off on stripped Windows builds (AtlasOS/ReviOS), but Read-Only .pf files or USN deletion events require review.' }
+                        'AdsScan'        { 'Verify whether this hidden NTFS stream belongs to a browser/sync tool or a concealed executable/DLL.' }
+                        'ProxyDll'       { 'Check the DeepInspect verdict above: Graphics/Optimizer DLLs are still non-standard in emulator folders and need Moderator approval.' }
+                        'Macro'          { 'Usually fair if gaming-mouse software only remaps standard keys without recoil/rapid-fire scripts.' }
+                        default          { '' }
+                    }
+                    if ($fairHint) {
+                        [void]$sb.AppendLine("<div style=`"margin-top:5px;color:#94a3b8;font-size:12px`">Moderator context: $(ConvertTo-HtmlSafe $fairHint)</div>")
+                    }
+                }
                 $cItems = @(Compress-EvidenceItems $f.Items)
                 if ($cItems.Count -gt 0) {
                     $openAttr = if ($f.Level -eq 'CRITICAL' -and $cItems.Count -le 6) { ' open' } else { '' }
